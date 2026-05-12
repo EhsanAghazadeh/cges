@@ -28,9 +28,13 @@ def compute_answer_scores(answers: List[str], confidences: List[float]) -> dict:
 
     Returns:
         Dict mapping each representative answer string to its normalised
-        posterior probability.  The special key ``None`` is not included
-        in the returned dict (it is used internally for normalisation but
-        excluded from downstream argmax to avoid spurious early stopping).
+        posterior probability.  Also contains the special key ``None``
+        representing the "no correct answer" hypothesis — callers must
+        exclude it from argmax and from the early-stopping max check.
+
+        The None term is essential for calibration: with a single sample
+        at confidence C, score(a_1) normalises to C (not 1.0), so the
+        threshold γ correctly reflects the model's certainty.
     """
     if len(answers) != len(confidences):
         raise ValueError("answers and confidences must have the same length")
@@ -55,10 +59,13 @@ def compute_answer_scores(answers: List[str], confidences: List[float]) -> dict:
         prod_penalty = prod((1 - c) / K for c in others) if others else 1.0
         scores[rep] = prod_correct * prod_penalty
 
-    # Normalise
+    # None represents P("none of the above") — keeps the posterior calibrated
+    scores[None] = prod((1 - c) / K for c in confidences)
+
+    # Normalise over all hypotheses including None
     total = sum(scores.values())
     if total > 0:
         return {k: v / total for k, v in scores.items()}
 
-    # Degenerate fallback: uniform over candidates
-    return {k: 1.0 / K for k in scores}
+    # Degenerate fallback: uniform over named candidates only
+    return {k: 1.0 / K for k in scores if k is not None}
