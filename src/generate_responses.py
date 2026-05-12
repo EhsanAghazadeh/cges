@@ -1,0 +1,286 @@
+"""Generate LLM responses for a benchmark and save them to CSV.
+
+This script runs one model with vLLM and collects n_sampling responses per
+question together with per-token log-probabilities.  The resulting CSV is the
+shared input for all baseline and CGES evaluation scripts.
+
+Usage (see scripts/generate_responses.sh for a SLURM example):
+    python src/generate_responses.py \\
+        --task MATH500 --gpus 1 --seed 42 --n_sampling 16
+"""
+
+import ast
+import contextlib
+import gc
+import math
+import os
+import random
+import subprocess
+import time
+
+import numpy as np
+import pandas as pd
+import torch
+from transformers import AutoTokenizer
+from vllm import LLM, SamplingParams
+from vllm.distributed.parallel_state import (
+    destroy_distributed_environment,
+    destroy_model_parallel,
+)
+
+from utils import (
+    get_alphabet_choice,
+    last_boxed_only_string,
+    most_common_math,
+    read_json,
+    remove_boxed,
+)
+
+# ---------------------------------------------------------------------------
+# Model registry  —  update paths for your cluster
+# ---------------------------------------------------------------------------
+
+MODEL_PATHS = {
+    "Qwen":      "/datasets/ai/qwen2/hub/models--Qwen--Qwen2.5-7B-Instruct/snapshots/a09a35458c702b33eeacc393d103063234e8bc28/",
+    "QwenR1":    "/datasets/ai/deepseek/hub/models--deepseek-ai--DeepSeek-R1-Distill-Qwen-7B/snapshots/6602cadec947dbb53e64f3d8d6425320b2197247/",
+    "Llama":     "/datasets/ai/llama3/hub/models--meta-llama--Llama-3.1-8B-Instruct/snapshots/0e9e39f249a16976918f6564b8830bc894c89659/",
+    "LlamaR1":   "/datasets/ai/deepseek/hub/models--deepseek-ai--DeepSeek-R1-Distill-Llama-8B/snapshots/74fbf131a939963dd1e244389bb61ad0d0440a4d/",
+    "Gemma":     "/datasets/ai/gemma/hub/models--google--gemma-2-9b-it/snapshots/1937c70277fcc5f7fb0fc772fc5bc69378996e71/",
+    "Mathstral": "/datasets/ai/mixtral/hub/models--mistralai--Mathstral-7B-v0.1/snapshots/b6408c37979d6805935973ab06468089ff72ce95/",
+    "Qwen72B":   "/datasets/ai/qwen/hub/models--Qwen--Qwen2.5-72B-Instruct/snapshots/495f39366efef23836d0cfae4fbe635880d2be31/",
+    "Llama70B":  "/datasets/ai/llama3/hub/models--meta-llama--Llama-3.3-70B-Instruct/snapshots/6f6073b423013f6a7d4d9f39144961bfbfbc386b/",
+    "Llama70BR1":"/datasets/ai/deepseek/hub/models--deepseek-ai--DeepSeek-R1-Distill-Llama-70B/snapshots/0d6d11a6ea1187363aa7b78543f824fc02e06b14/",
+}
+
+# Default model per task used in our experiments
+TASK_MODEL = {
+    "AIME24":   "QwenR1",
+    "MATH500":  "Qwen",
+    "GSM8K":    "Qwen",
+    "MMLU_Pro": "Qwen",
+    "GPQA":     "Mathstral",
+}
+
+# Tasks that use open-ended (boxed) answers vs. multiple-choice letter answers
+OPEN_ENDED_TASKS = {"MATH500", "AIME24", "AIME25", "GSM8K"}
+
+MAX_TOKENS  = 32768
+TEMPERATURE = 0.7
+
+os.environ["OMP_NUM_THREADS"] = "20"
+
+
+# ---------------------------------------------------------------------------
+# Helpers
+# ---------------------------------------------------------------------------
+
+def seed_everything(seed: int):
+    random.seed(seed)
+    os.environ["PYTHONHASHSEED"] = str(seed)
+    np.random.seed(seed)
+    torch.manual_seed(seed)
+    torch.cuda.manual_seed(seed)
+    torch.backends.cudnn.deterministic = True
+
+
+def build_prompts(samples, task, is_mc):
+    """Return (reasoning_prompts, tokenizer_messages) for each sample."""
+    prompts = []
+    for s in samples:
+        if is_mc:
+            p = (
+                f"Question: {s['question']}\n"
+                "Provide your step-by-step reasoning first, and then print "
+                '"The answer is (X)", where X is the answer choice '
+                "(one capital letter), at the end of your response."
+            )
+        else:
+            p = (
+                f"Question: {s['question']}\n"
+                "Provide your step-by-step reasoning first, and then print "
+                '"The answer is \\boxed{X}", where X is the final answer, '
+                "at the end of your response."
+            )
+        prompts.append(p)
+    return prompts
+
+
+def release_model(llm):
+    """Cleanly destroy a vLLM engine and free GPU memory."""
+    destroy_model_parallel()
+    destroy_distributed_environment()
+    del llm.llm_engine.model_executor
+    if hasattr(llm, "engine"):
+        del llm.engine
+    del llm
+    gc.collect()
+    torch.cuda.empty_cache()
+    import torch.distributed as dist
+    if dist.is_initialized():
+        dist.destroy_process_group()
+    with contextlib.suppress(AssertionError):
+        torch.distributed.destroy_process_group()
+    time.sleep(10)
+    subprocess.run(["nvidia-smi"], check=True)
+
+
+def get_responses(samples, agent, n_gpus, n_sampling, seed, is_mc):
+    """Run vLLM inference and return (responses, n_tokens, logprobs).
+
+    logprobs shape: [n_questions][n_sampling][seq_len]  — values are token
+    probabilities (not log-probabilities) of the actually generated tokens.
+    """
+    model_id = MODEL_PATHS[agent]
+    tokenizer = AutoTokenizer.from_pretrained(model_id, trust_remote_code=True)
+
+    raw_prompts = build_prompts(samples, None, is_mc)
+    messages = [
+        tokenizer.apply_chat_template(
+            [{"role": "user", "content": p}],
+            tokenize=False,
+            add_generation_prompt=True,
+        )
+        for p in raw_prompts
+    ]
+
+    if agent in ("Phi", "Mistral"):
+        llm = LLM(model=model_id, max_model_len=16000,
+                  tensor_parallel_size=n_gpus, trust_remote_code=True)
+    elif agent == "DeepSeekMath":
+        llm = LLM(model=model_id, max_model_len=4096,
+                  tensor_parallel_size=n_gpus, trust_remote_code=True)
+    else:
+        llm = LLM(model=model_id, tensor_parallel_size=n_gpus,
+                  trust_remote_code=True)
+
+    params = SamplingParams(
+        temperature=TEMPERATURE,
+        max_tokens=MAX_TOKENS,
+        n=n_sampling,
+        seed=seed,
+        logprobs=1,
+    )
+    outputs = llm.generate(messages, params)
+
+    responses = [[v.text for v in out.outputs] for out in outputs]
+    n_tokens  = [[len(v.token_ids) for v in out.outputs] for out in outputs]
+    # Extract the actually-generated token's probability at each position
+    logprobs = [
+        [
+            [math.exp(v.logprobs[pos][v.token_ids[pos]].logprob)
+             for pos in range(len(v.token_ids))]
+            for v in out.outputs
+        ]
+        for out in outputs
+    ]
+
+    release_model(llm)
+    return responses, n_tokens, logprobs
+
+
+def extract_answers(responses, is_mc, num_choice):
+    """Extract final answers from raw model outputs."""
+    if is_mc:
+        return [
+            [get_alphabet_choice(r, num_choice=num_choice) for r in sample_responses]
+            for sample_responses in responses
+        ]
+    return [
+        [remove_boxed(last_boxed_only_string(r)) for r in sample_responses]
+        for sample_responses in responses
+    ]
+
+
+# ---------------------------------------------------------------------------
+# Main
+# ---------------------------------------------------------------------------
+
+def parse_args():
+    import argparse
+    p = argparse.ArgumentParser(description="Generate LLM responses for a benchmark")
+    p.add_argument("--task",       required=True, help="Benchmark name, e.g. MATH500")
+    p.add_argument("--agent",      default=None,
+                   help="Model key from MODEL_PATHS (defaults to TASK_MODEL[task])")
+    p.add_argument("--gpus",       type=int, default=1)
+    p.add_argument("--seed",       type=int, default=42)
+    p.add_argument("--n_sampling", type=int, default=16,
+                   help="Responses to collect per question")
+    p.add_argument("--test_file",  default=None,
+                   help="Path to test JSON (defaults to ./data/{task}_test.json)")
+    p.add_argument("--output_dir", default="./results",
+                   help="Directory for output CSV files")
+    return p.parse_args()
+
+
+def main():
+    args = parse_args()
+    seed_everything(args.seed)
+
+    agent     = args.agent or TASK_MODEL[args.task]
+    test_file = args.test_file or f"./data/{args.task}_test.json"
+    samples   = read_json(test_file)
+
+    # Determine question type per sample (falls back to task-level heuristic)
+    def sample_is_mc(s):
+        flag = s.get("is_multiple_choice")
+        if flag is None:
+            return args.task not in OPEN_ENDED_TASKS
+        return bool(flag)
+
+    num_choice = 10 if args.task == "MMLU_Pro" else 4
+
+    print(f"Generating {args.n_sampling} responses per question "
+          f"({len(samples)} questions) with {agent}…")
+
+    responses, _, logprobs = get_responses(
+        samples, agent, args.gpus, args.n_sampling, args.seed,
+        is_mc=sample_is_mc(samples[0]),
+    )
+
+    all_answers = [
+        extract_answers([resp], sample_is_mc(s), num_choice)[0]
+        for s, resp in zip(samples, responses)
+    ]
+
+    # Majority-vote prediction (full budget)
+    final_preds = [
+        most_common_math(a)[0][0] if a else ""
+        for a in all_answers
+    ]
+
+    def _is_correct(pred, gold, is_mc):
+        from utils import is_math_equiv
+        if is_mc:
+            return is_math_equiv(pred, str(gold).upper()) or \
+                   is_math_equiv(pred, str(gold).lower())
+        return is_math_equiv(pred, str(gold))
+
+    correctness = [
+        _is_correct(p, s["gold_answer"], sample_is_mc(s))
+        for p, s in zip(final_preds, samples)
+    ]
+    acc = round(sum(correctness) / len(correctness) * 100, 2)
+    avg_calls = args.n_sampling
+
+    print(f"Self-consistency accuracy (budget={args.n_sampling}): {acc}%")
+
+    os.makedirs(args.output_dir, exist_ok=True)
+    out_path = (
+        f"{args.output_dir}/{args.task}/"
+        f"self_con_seed{args.seed}_budget{args.n_sampling}"
+        f"_acc{acc}_models[{agent}]_with_logprobs.csv"
+    )
+    os.makedirs(os.path.dirname(out_path), exist_ok=True)
+
+    df = pd.DataFrame(samples)
+    df["pred"]            = final_preds
+    df["correctness"]     = correctness
+    df["all_answers"]     = all_answers
+    df["logprobs"]        = logprobs
+    df["all_predictions"] = responses
+    df.to_csv(out_path, index=False)
+    print(f"Saved → {out_path}")
+
+
+if __name__ == "__main__":
+    main()
