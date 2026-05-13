@@ -10,6 +10,7 @@ Usage:
 
 import argparse
 import ast
+import time
 
 import pandas as pd
 
@@ -51,11 +52,13 @@ def main():
     all_answers = [ast.literal_eval(df["all_answers"][i]) for i in range(len(df))]
     all_gold    = list(df["gold_answer"])
 
-    print(f"{'w':>4}  {'#Calls':>8}  {'Acc (%)':>8}")
-    print("-" * 25)
+    print(f"{'w':>4}  {'#Calls':>8}  {'Acc (%)':>8}  {'Eval time (s)':>14}")
+    print("-" * 42)
     for w in args.window_size:
+        t0 = time.time()
         avg_calls, acc = esc_evaluate(all_answers, all_gold, w)
-        print(f"{w:>4}  {avg_calls:>8.2f}  {acc:>8.2f}")
+        t_eval = time.time() - t0
+        print(f"{w:>4}  {avg_calls:>8.2f}  {acc:>8.2f}  {t_eval:>14.4f}")
 
 
 if __name__ == "__main__":

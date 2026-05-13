@@ -10,6 +10,7 @@ Usage:
 
 import argparse
 import ast
+import time
 
 import pandas as pd
 
@@ -47,11 +48,13 @@ def main():
 
     max_budget = args.max_budget or max(len(a) for a in all_answers)
 
-    print(f"{'#Calls':>7}  {'Acc (%)':>8}")
-    print("-" * 18)
+    print(f"{'#Calls':>7}  {'Acc (%)':>8}  {'Eval time (s)':>14}")
+    print("-" * 35)
     for budget in range(1, max_budget + 1):
+        t0 = time.time()
         acc, _ = evaluate(all_answers, all_gold, args.is_mc, budget)
-        print(f"{budget:>7}  {acc:>8.2f}")
+        t_eval = time.time() - t0
+        print(f"{budget:>7}  {acc:>8.2f}  {t_eval:>14.4f}")
 
 
 if __name__ == "__main__":

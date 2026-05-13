@@ -11,6 +11,7 @@ Usage:
 
 import argparse
 import ast
+import time
 from collections import Counter
 from typing import List, Tuple
 
@@ -190,16 +191,18 @@ def main():
 
     df = pd.read_csv(args.csv_file)
     print(f"Method: {args.method}  |  threshold: {args.conf_thresh}")
-    print(f"{'limit':>6}  {'#Calls':>8}  {'Acc (%)':>8}")
-    print("-" * 27)
+    print(f"{'limit':>6}  {'#Calls':>8}  {'Acc (%)':>8}  {'Eval time (s)':>14}")
+    print("-" * 44)
 
     preds = per_sample_calls = None
     for limit in args.llm_call_limit_list:
+        t0 = time.time()
         avg_calls, acc, per_sample_calls, preds = evaluate(
             df, args.conf_thresh, args.method,
             limit, args.top_k_elements, args.use_markov,
         )
-        print(f"{limit:>6}  {avg_calls:>8.2f}  {acc:>8.2f}")
+        t_eval = time.time() - t0
+        print(f"{limit:>6}  {avg_calls:>8.2f}  {acc:>8.2f}  {t_eval:>14.4f}")
 
     if args.output_file and preds is not None:
         df["preds"]                   = preds

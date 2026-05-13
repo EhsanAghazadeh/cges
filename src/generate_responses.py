@@ -160,7 +160,9 @@ def get_responses(samples, agent, n_gpus, n_sampling, seed, is_mc):
         seed=seed,
         logprobs=1,
     )
+    t0      = time.time()
     outputs = llm.generate(messages, params)
+    t_inference = time.time() - t0
 
     responses = [[v.text for v in out.outputs] for out in outputs]
     n_tokens  = [[len(v.token_ids) for v in out.outputs] for out in outputs]
@@ -174,8 +176,15 @@ def get_responses(samples, agent, n_gpus, n_sampling, seed, is_mc):
         for out in outputs
     ]
 
+    n_questions   = len(samples)
+    total_calls   = n_questions * n_sampling
+    t_per_call    = t_inference / total_calls
+    print(f"Inference: {t_inference:.1f}s total | "
+          f"{t_per_call:.4f}s per call | "
+          f"{n_questions} questions × {n_sampling} samples")
+
     release_model(llm)
-    return responses, n_tokens, logprobs
+    return responses, n_tokens, logprobs, t_per_call
 
 
 def extract_answers(responses, is_mc, num_choice):
@@ -232,7 +241,7 @@ def main():
     print(f"Generating {args.n_sampling} responses per question "
           f"({len(samples)} questions) with {agent}…")
 
-    responses, _, logprobs = get_responses(
+    responses, _, logprobs, t_per_call = get_responses(
         samples, agent, args.gpus, args.n_sampling, args.seed,
         is_mc=sample_is_mc(samples[0]),
     )
@@ -280,6 +289,20 @@ def main():
     df["all_predictions"] = responses
     df.to_csv(out_path, index=False)
     print(f"Saved → {out_path}")
+
+    # Save timing so downstream scripts can compute effective wall-clock
+    import json
+    timing = {
+        "task":               args.task,
+        "agent":              agent,
+        "n_questions":        len(samples),
+        "n_sampling":         args.n_sampling,
+        "t_per_llm_call_s":   t_per_call,
+    }
+    timing_path = os.path.join(args.output_dir, args.task, "timing.json")
+    with open(timing_path, "w") as f:
+        json.dump(timing, f, indent=2)
+    print(f"Timing → {timing_path}  (t_per_llm_call={t_per_call:.4f}s)")
 
 
 if __name__ == "__main__":

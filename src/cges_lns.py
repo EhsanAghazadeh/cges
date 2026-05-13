@@ -17,6 +17,7 @@ Usage:
 import argparse
 import ast
 import math
+import time
 
 import numpy as np
 import pandas as pd
@@ -96,20 +97,28 @@ def main():
     label = "LNS[Arithmetic mean]" if args.aggregation == "arith" else "LNS[Geometric mean]"
 
     # Build confidence scores from pre-computed token probabilities
+    t0          = time.time()
     raw_probs   = [ast.literal_eval(df["logprobs"][i]) for i in range(len(df))]
     all_rewards = [[agg(sample_probs) for sample_probs in q_probs]
                    for q_probs in raw_probs]
-
+    t_conf      = time.time() - t0
+    n_responses = sum(len(q) for q in all_rewards)
+    t_conf_per  = t_conf / n_responses if n_responses else 0.0
     print(f"Confidence: {label}")
-    print(f"{'limit':>6}  {'gamma':>7}  {'#Calls':>8}  {'Acc (%)':>8}")
-    print("-" * 35)
+    print(f"Confidence computation: {t_conf:.4f}s total | "
+          f"{t_conf_per*1000:.4f}ms per response")
+
+    print(f"{'limit':>6}  {'gamma':>7}  {'#Calls':>8}  {'Acc (%)':>8}  {'Eval time (s)':>14}")
+    print("-" * 52)
 
     preds = per_sample_calls = None
     for limit in args.llm_call_limit_list:
         for thr in args.thresholds:
+            t0 = time.time()
             avg_calls, acc, per_sample_calls, preds = evaluate(
                 df, all_rewards, thr, limit)
-            print(f"{limit:>6}  {thr:>7.4f}  {avg_calls:>8.2f}  {acc:>8.2f}")
+            t_eval = time.time() - t0
+            print(f"{limit:>6}  {thr:>7.4f}  {avg_calls:>8.2f}  {acc:>8.2f}  {t_eval:>14.4f}")
 
     if args.output_file and preds is not None:
         df["preds"]                    = preds

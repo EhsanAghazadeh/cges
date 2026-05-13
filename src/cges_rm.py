@@ -18,6 +18,7 @@ Usage note: reward computation requires ~150 GB GPU memory (four A100s).
 
 import argparse
 import ast
+import time
 
 import numpy as np
 import pandas as pd
@@ -153,23 +154,41 @@ def main():
             args.prm_path, device_map="auto",
             torch_dtype=torch.bfloat16, trust_remote_code=True,
         ).eval()
-        tokenizer   = AutoTokenizer.from_pretrained(args.prm_path, trust_remote_code=True)
+        tokenizer = AutoTokenizer.from_pretrained(args.prm_path, trust_remote_code=True)
+        t0          = time.time()
         all_rewards = compute_prm_rewards(df, model, tokenizer, args.is_mc)
+        t_rm        = time.time() - t0
+        n_responses = sum(len(r) for r in all_rewards)
+        t_rm_per    = t_rm / n_responses if n_responses else 0.0
+        print(f"PRM scoring: {t_rm:.1f}s total | "
+              f"{t_rm_per*1000:.1f}ms per response | "
+              f"{n_responses} responses")
         if args.output_file:
             df["rewards"] = all_rewards
             df.to_csv(args.output_file, index=False)
             print(f"Rewards saved → {args.output_file}")
 
-    print(f"Confidence: RM (PRM last-step reward)")
-    print(f"{'limit':>6}  {'gamma':>7}  {'#Calls':>8}  {'Acc (%)':>8}")
-    print("-" * 35)
+    n_responses = sum(len(r) for r in all_rewards)
+    if args.rewards_file:
+        t_conf_per = 0.0   # pre-computed; timing was captured during caching run
+        print(f"Confidence: RM (pre-computed rewards, {n_responses} responses)")
+    else:
+        # timing was printed inside compute_prm_rewards; approximate here
+        t_conf_per = 0.0
+        print(f"Confidence: RM (PRM last-step reward, {n_responses} responses)")
+    print(f"Note: RM t_per_response logged during reward computation phase.")
+
+    print(f"{'limit':>6}  {'gamma':>7}  {'#Calls':>8}  {'Acc (%)':>8}  {'Eval time (s)':>14}")
+    print("-" * 52)
 
     preds = per_sample_calls = None
     for limit in args.llm_call_limit_list:
         for thr in args.thresholds:
+            t0 = time.time()
             avg_calls, acc, per_sample_calls, preds = evaluate(
                 df, all_rewards, thr, limit)
-            print(f"{limit:>6}  {thr:>7.4f}  {avg_calls:>8.2f}  {acc:>8.2f}")
+            t_eval = time.time() - t0
+            print(f"{limit:>6}  {thr:>7.4f}  {avg_calls:>8.2f}  {acc:>8.2f}  {t_eval:>14.4f}")
 
     if args.output_file and preds is not None:
         df["preds"]                    = preds
