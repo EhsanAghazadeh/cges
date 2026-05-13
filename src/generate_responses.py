@@ -124,7 +124,7 @@ def release_model(llm):
     subprocess.run(["nvidia-smi"], check=True)
 
 
-def get_responses(samples, agent, n_gpus, n_sampling, seed, is_mc):
+def get_responses(samples, agent, n_gpus, n_sampling, seed, is_mc, batch_size=10):
     """Run vLLM inference and return (responses, n_tokens, logprobs).
 
     logprobs shape: [n_questions][n_sampling][seq_len]  — values are token
@@ -153,35 +153,48 @@ def get_responses(samples, agent, n_gpus, n_sampling, seed, is_mc):
         llm = LLM(model=model_id, tensor_parallel_size=n_gpus,
                   trust_remote_code=True)
 
-    params = SamplingParams(
-        temperature=TEMPERATURE,
-        max_tokens=MAX_TOKENS,
-        n=n_sampling,
-        seed=seed,
-        logprobs=1,
-    )
-    t0      = time.time()
-    outputs = llm.generate(messages, params)
-    t_inference = time.time() - t0
+    # Generate in batches to avoid overwhelming the KV cache.
+    # With reasoning models (long outputs), n=100 parallel sequences
+    # causes thousands of preemptions on a single GPU.  batch_size=10
+    # keeps at most 10 × n_questions sequences live at once.
+    responses = [[] for _ in range(len(samples))]
+    n_tokens  = [[] for _ in range(len(samples))]
+    logprobs  = [[] for _ in range(len(samples))]
 
-    responses = [[v.text for v in out.outputs] for out in outputs]
-    n_tokens  = [[len(v.token_ids) for v in out.outputs] for out in outputs]
-    # Extract the actually-generated token's probability at each position
-    logprobs = [
-        [
-            [math.exp(v.logprobs[pos][v.token_ids[pos]].logprob)
-             for pos in range(len(v.token_ids))]
-            for v in out.outputs
-        ]
-        for out in outputs
-    ]
+    t_inference = 0.0
+    batch_size  = min(batch_size, n_sampling)
+    n_batches   = math.ceil(n_sampling / batch_size)
 
-    n_questions   = len(samples)
-    total_calls   = n_questions * n_sampling
-    t_per_call    = t_inference / total_calls
+    for b in range(n_batches):
+        this_n = min(batch_size, n_sampling - b * batch_size)
+        params  = SamplingParams(
+            temperature=TEMPERATURE,
+            max_tokens=MAX_TOKENS,
+            n=this_n,
+            seed=seed + b,      # different seed per batch for diversity
+            logprobs=1,
+        )
+        t0      = time.time()
+        outputs = llm.generate(messages, params)
+        t_inference += time.time() - t0
+        print(f"  Batch {b+1}/{n_batches} done ({this_n} samples/question)")
+
+        for q, out in enumerate(outputs):
+            for v in out.outputs:
+                responses[q].append(v.text)
+                n_tokens[q].append(len(v.token_ids))
+                logprobs[q].append([
+                    math.exp(v.logprobs[pos][v.token_ids[pos]].logprob)
+                    for pos in range(len(v.token_ids))
+                ])
+
+    n_questions  = len(samples)
+    total_calls  = n_questions * n_sampling
+    t_per_call   = t_inference / total_calls
     print(f"Inference: {t_inference:.1f}s total | "
           f"{t_per_call:.4f}s per call | "
-          f"{n_questions} questions × {n_sampling} samples")
+          f"{n_questions} questions × {n_sampling} samples "
+          f"({n_batches} batches of {batch_size})")
 
     release_model(llm)
     return responses, n_tokens, logprobs, t_per_call
@@ -218,6 +231,10 @@ def parse_args():
                    help="Path to test JSON (defaults to ./data/{task}_test.json)")
     p.add_argument("--output_dir", default="./results",
                    help="Directory for output CSV files")
+    p.add_argument("--batch_size", type=int, default=10,
+                   help="Samples per vLLM call (default 10). Lower = less KV cache "
+                        "pressure. Use 4-8 for long reasoning models (AIME/GPQA), "
+                        "16-32 for shorter models (MATH500/GSM8K/MMLU_Pro).")
     return p.parse_args()
 
 
@@ -244,6 +261,7 @@ def main():
     responses, _, logprobs, t_per_call = get_responses(
         samples, agent, args.gpus, args.n_sampling, args.seed,
         is_mc=sample_is_mc(samples[0]),
+        batch_size=args.batch_size,
     )
 
     all_answers = [

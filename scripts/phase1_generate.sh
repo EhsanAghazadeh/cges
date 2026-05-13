@@ -23,14 +23,25 @@
 TASK=${1:-MATH500}
 AGENT=${2:-Qwen}
 
+# batch_size controls how many samples are generated per vLLM call.
+# Reasoning models (QwenR1) produce very long outputs — use a small
+# batch to avoid KV cache preemptions that crater throughput.
+# Shorter-output models (Qwen, Mathstral) can use a larger batch.
+if [[ "$AGENT" == *"R1"* ]]; then
+    BATCH=4     # long reasoning chains: 4 samples at a time
+else
+    BATCH=16    # shorter outputs: 16 samples at a time
+fi
+
 module load cuda/11.8
 source /work/pi_ebagdasaryan_umass_edu/eaghazadeh/LLM_R/Symbolic-MoE/venv/bin/activate
 mkdir -p ./slurm_output
 
 python src/generate_responses.py \
-    --task        "$TASK"  \
-    --agent       "$AGENT" \
-    --gpus        1        \
-    --seed        0        \
-    --n_sampling  100      \
+    --task        "$TASK"   \
+    --agent       "$AGENT"  \
+    --gpus        1         \
+    --seed        0         \
+    --n_sampling  100       \
+    --batch_size  "$BATCH"  \
     --output_dir  ./results
