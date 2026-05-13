@@ -1,86 +1,57 @@
 #!/bin/bash
-# Phase 1 (parallel) — Generate 100 responses across N GPUs simultaneously.
-#
-# Submits N_GPUS array jobs, each handling questions[k/N .. (k+1)/N].
-# After all jobs finish, run merge_chunks.py to combine into one CSV.
+# Phase 1 (parallel) — Generate 100 responses across N GPUs as a SLURM job array.
+# Each array element handles one chunk of questions independently.
 #
 # Usage:
-#   bash scripts/phase1_generate_parallel.sh AIME24  QwenR1 4
-#   bash scripts/phase1_generate_parallel.sh GPQA    QwenR1 4
-#   bash scripts/phase1_generate_parallel.sh MATH500 Qwen   4
-#   bash scripts/phase1_generate_parallel.sh GSM8K   Qwen   8
-#   bash scripts/phase1_generate_parallel.sh MMLU_Pro Qwen  8
+#   sbatch --array=0-3 scripts/phase1_generate_parallel.sh AIME24   QwenR1
+#   sbatch --array=0-3 scripts/phase1_generate_parallel.sh GPQA     QwenR1
+#   sbatch --array=0-7 scripts/phase1_generate_parallel.sh MATH500  Qwen
+#   sbatch --array=0-7 scripts/phase1_generate_parallel.sh GSM8K    Qwen
+#   sbatch --array=0-7 scripts/phase1_generate_parallel.sh MMLU_Pro Qwen
+#
+# N_CHUNKS must match the --array upper bound + 1  (e.g. --array=0-3 → N_CHUNKS=4).
+# After all array jobs finish, run merge_chunks.py to combine into one CSV:
+#   python src/merge_chunks.py --task AIME24 --n_chunks 4
+#
+#SBATCH --job-name=phase1_generate
+#SBATCH --output=./slurm_output/%j_%a_phase1_%x.out
+#SBATCH --error=./slurm_output/%j_%a_phase1_%x.err
+#SBATCH --partition=gpu-preempt
+#SBATCH --nodes=1
+#SBATCH --ntasks-per-node=1
+#SBATCH --gres=gpu:a100:1
+#SBATCH --cpus-per-task=8
+#SBATCH --mem=40GB
+#SBATCH --time=06:00:00
 
 TASK=${1:-AIME24}
 AGENT=${2:-QwenR1}
-N_GPUS=${3:-4}        # number of parallel GPU jobs
 
+# Total number of chunks = array size = SLURM_ARRAY_TASK_MAX + 1
+N_CHUNKS=$((SLURM_ARRAY_TASK_MAX + 1))
+CHUNK=$SLURM_ARRAY_TASK_ID
+
+# Reasoning models produce very long outputs — keep batch small to
+# avoid KV cache preemptions that crater throughput.
 if [[ "$AGENT" == *"R1"* ]]; then
-    BATCH=4
+    BATCH=4     # long reasoning chains
 else
-    BATCH=16
+    BATCH=16    # shorter outputs
 fi
 
+module load cuda/11.8
 source /work/pi_ebagdasaryan_umass_edu/eaghazadeh/LLM_R/Symbolic-MoE/venv/bin/activate
 mkdir -p ./slurm_output
 
-echo "Submitting ${N_GPUS} parallel generation jobs for ${TASK} with ${AGENT}..."
+echo "Task: ${TASK} | Agent: ${AGENT} | Chunk: ${CHUNK}/${N_CHUNKS} | Batch: ${BATCH}"
 
-JOB_IDS=()
-for (( CHUNK=0; CHUNK<N_GPUS; CHUNK++ )); do
-    JOB_ID=$(sbatch --parsable \
-        --job-name="gen_${TASK}_c${CHUNK}" \
-        --output="./slurm_output/%j_gen_${TASK}_chunk${CHUNK}.out" \
-        --error="./slurm_output/%j_gen_${TASK}_chunk${CHUNK}.err" \
-        --partition=gpu-preempt \
-        --nodes=1 \
-        --ntasks-per-node=1 \
-        --gres=gpu:a100:1 \
-        --cpus-per-task=8 \
-        --mem=40GB \
-        --time=06:00:00 \
-        --wrap="
-            module load cuda/11.8
-            source /work/pi_ebagdasaryan_umass_edu/eaghazadeh/LLM_R/Symbolic-MoE/venv/bin/activate
-            cd $(pwd)
-            python src/generate_responses.py \
-                --task       ${TASK}   \
-                --agent      ${AGENT}  \
-                --gpus       1         \
-                --seed       0         \
-                --n_sampling 100       \
-                --batch_size ${BATCH}  \
-                --n_chunks   ${N_GPUS} \
-                --chunk      ${CHUNK}  \
-                --output_dir ./results
-        ")
-    JOB_IDS+=("$JOB_ID")
-    echo "  Chunk ${CHUNK}/${N_GPUS}: job ${JOB_ID}"
-done
-
-# Submit merge job that waits for all chunks to finish
-DEPENDENCY=$(IFS=:; echo "${JOB_IDS[*]}")
-sbatch \
-    --job-name="merge_${TASK}" \
-    --output="./slurm_output/%j_merge_${TASK}.out" \
-    --error="./slurm_output/%j_merge_${TASK}.err" \
-    --partition=cpu \
-    --nodes=1 \
-    --ntasks-per-node=1 \
-    --cpus-per-task=2 \
-    --mem=8GB \
-    --time=00:30:00 \
-    --dependency=afterok:${DEPENDENCY} \
-    --wrap="
-        source /work/pi_ebagdasaryan_umass_edu/eaghazadeh/LLM_R/Symbolic-MoE/venv/bin/activate
-        cd $(pwd)
-        python src/merge_chunks.py \
-            --task      ${TASK}   \
-            --n_chunks  ${N_GPUS} \
-            --results_dir ./results
-        echo 'Merge complete for ${TASK}.'
-    "
-
-echo ""
-echo "All ${N_GPUS} chunk jobs submitted. Merge will run automatically when they finish."
-echo "Monitor with: squeue -u \$USER"
+python src/generate_responses.py \
+    --task        "$TASK"     \
+    --agent       "$AGENT"    \
+    --gpus        1           \
+    --seed        0           \
+    --n_sampling  100         \
+    --batch_size  "$BATCH"    \
+    --n_chunks    "$N_CHUNKS" \
+    --chunk       "$CHUNK"    \
+    --output_dir  ./results
