@@ -75,7 +75,7 @@ python src/asc_baseline.py "$SUB_CSV" \
     --llm_call_limit_list 4 8 16 \
     | tee "${SUB_DIR}/seed${SEED}_asc_dirichlet.txt"
 
-# ── Step 5: CGES LNS (arithmetic + geometric) ────────────────────────────────
+# ── Step 5: CGES LNS + DeepConf variants ─────────────────────────────────────
 THRESHOLDS="0.7 0.75 0.8 0.85 0.9 0.95 0.99 0.999 0.9999"
 
 echo "--- CGES LNS arith ---"
@@ -91,6 +91,23 @@ python src/cges_lns.py "$SUB_CSV" \
     --thresholds $THRESHOLDS \
     --llm_call_limit_list 4 8 16 \
     | tee "${SUB_DIR}/seed${SEED}_cges_lns_geom.txt"
+
+# DeepConf-inspired metrics (most informative for long reasoning chains)
+echo "--- CGES DeepConf bottom10 ---"
+python src/cges_lns.py "$SUB_CSV" \
+    --aggregation bottom10 \
+    --window 1024 \
+    --thresholds $THRESHOLDS \
+    --llm_call_limit_list 4 8 16 \
+    | tee "${SUB_DIR}/seed${SEED}_cges_deepconf_bottom10.txt"
+
+echo "--- CGES DeepConf tail ---"
+python src/cges_lns.py "$SUB_CSV" \
+    --aggregation tail \
+    --tail_len 2048 \
+    --thresholds $THRESHOLDS \
+    --llm_call_limit_list 4 8 16 \
+    | tee "${SUB_DIR}/seed${SEED}_cges_deepconf_tail.txt"
 
 # ── Step 6: CGES MARS ────────────────────────────────────────────────────────
 # Requires the tokeniser for the model used in phase1.

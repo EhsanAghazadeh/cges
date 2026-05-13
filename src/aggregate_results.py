@@ -89,14 +89,16 @@ def load_results(task_dir, seeds):
     """Load all per-seed result files for a task."""
     seeds_dir = os.path.join(task_dir, "seeds")
     methods   = {
-        "SC":           ("sc",              parse_sc),
-        "ESC":          ("esc",             parse_esc),
-        "ASC_beta":     ("asc_beta",        parse_asc),
-        "ASC_dir":      ("asc_dirichlet",   parse_asc),
-        "CGES_LNS_arith": ("cges_lns_arith", parse_cges),
-        "CGES_LNS_geom":  ("cges_lns_geom",  parse_cges),
-        "CGES_MARS":      ("cges_mars",       parse_cges),
-        "CGES_RM":        ("cges_rm",         parse_cges),
+        "SC":                   ("sc",                       parse_sc),
+        "ESC":                  ("esc",                      parse_esc),
+        "ASC_beta":             ("asc_beta",                 parse_asc),
+        "ASC_dir":              ("asc_dirichlet",            parse_asc),
+        "CGES_LNS_arith":       ("cges_lns_arith",           parse_cges),
+        "CGES_LNS_geom":        ("cges_lns_geom",            parse_cges),
+        "CGES_DeepConf_bot10":  ("cges_deepconf_bottom10",   parse_cges),
+        "CGES_DeepConf_tail":   ("cges_deepconf_tail",       parse_cges),
+        "CGES_MARS":            ("cges_mars",                parse_cges),
+        "CGES_RM":              ("cges_rm",                  parse_cges),
     }
 
     # {method: {key: [(calls, acc, t_eval), ...]}}  across seeds
