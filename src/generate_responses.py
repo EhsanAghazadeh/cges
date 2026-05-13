@@ -235,6 +235,11 @@ def parse_args():
                    help="Samples per vLLM call (default 10). Lower = less KV cache "
                         "pressure. Use 4-8 for long reasoning models (AIME/GPQA), "
                         "16-32 for shorter models (MATH500/GSM8K/MMLU_Pro).")
+    # Data-parallel chunking: split questions across N GPU jobs
+    p.add_argument("--n_chunks", type=int, default=1,
+                   help="Total number of parallel GPU jobs (default 1 = no split).")
+    p.add_argument("--chunk",    type=int, default=0,
+                   help="Index of this job's chunk, 0-based (default 0).")
     return p.parse_args()
 
 
@@ -243,8 +248,19 @@ def main():
     seed_everything(args.seed)
 
     agent     = args.agent or TASK_MODEL[args.task]
-    test_file = args.test_file or f"./data/{args.task}_test.json"
-    samples   = read_json(test_file)
+    test_file    = args.test_file or f"./data/{args.task}_test.json"
+    all_samples  = read_json(test_file)
+
+    # Slice this job's chunk out of the full dataset
+    if args.n_chunks > 1:
+        chunk_size = math.ceil(len(all_samples) / args.n_chunks)
+        start      = args.chunk * chunk_size
+        end        = min(start + chunk_size, len(all_samples))
+        samples    = all_samples[start:end]
+        print(f"Chunk {args.chunk}/{args.n_chunks}: "
+              f"questions {start}–{end-1} ({len(samples)} questions)")
+    else:
+        samples = all_samples
 
     # Determine question type per sample (falls back to task-level heuristic)
     def sample_is_mc(s):
@@ -292,10 +308,11 @@ def main():
     print(f"Self-consistency accuracy (budget={args.n_sampling}): {acc}%")
 
     os.makedirs(args.output_dir, exist_ok=True)
+    chunk_suffix = f"_chunk{args.chunk}of{args.n_chunks}" if args.n_chunks > 1 else ""
     out_path = (
         f"{args.output_dir}/{args.task}/"
         f"self_con_seed{args.seed}_budget{args.n_sampling}"
-        f"_acc{acc}_models[{agent}]_with_logprobs.csv"
+        f"_acc{acc}_models[{agent}]{chunk_suffix}_with_logprobs.csv"
     )
     os.makedirs(os.path.dirname(out_path), exist_ok=True)
 
