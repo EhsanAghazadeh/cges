@@ -7,8 +7,15 @@ Usage:
 import argparse
 import glob
 import os
+import re
 
 import pandas as pd
+
+
+def _chunk_index(path):
+    """Extract the chunk index from a filename like ..._chunk2of4_..."""
+    m = re.search(r"_chunk(\d+)of\d+", os.path.basename(path))
+    return int(m.group(1)) if m else 0
 
 
 def main():
@@ -22,7 +29,7 @@ def main():
 
     task_dir = os.path.join(args.results_dir, args.task)
     pattern  = os.path.join(task_dir, f"*_chunk*of{args.n_chunks}_with_logprobs.csv")
-    chunks   = sorted(glob.glob(pattern))
+    chunks   = sorted(glob.glob(pattern), key=_chunk_index)
 
     if len(chunks) != args.n_chunks:
         found = len(chunks)
@@ -34,13 +41,13 @@ def main():
     dfs = [pd.read_csv(f) for f in chunks]
     merged = pd.concat(dfs, ignore_index=True)
 
-    # Derive output name from the first chunk (strip chunk suffix)
     if args.output:
         out_path = args.output
     else:
-        first    = os.path.basename(chunks[0])
-        out_name = first.replace(f"_chunk0of{args.n_chunks}", "")
-        out_path = os.path.join(task_dir, out_name)
+        # Build output name from chunk-0 filename, stripping the chunk suffix
+        chunk0_name = os.path.basename(chunks[0])
+        out_name    = re.sub(r"_chunk\d+of\d+", "", chunk0_name)
+        out_path    = os.path.join(task_dir, out_name)
 
     merged.to_csv(out_path, index=False)
     print(f"Merged {len(chunks)} chunks ({len(merged)} questions) → {out_path}")

@@ -23,6 +23,7 @@
 #SBATCH --cpus-per-task=8
 #SBATCH --mem=40GB
 #SBATCH --time=06:00:00
+#SBATCH --requeue
 
 TASK=${1:-AIME24}
 AGENT=${2:-QwenR1}

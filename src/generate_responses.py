@@ -14,6 +14,7 @@ import contextlib
 import gc
 import math
 import os
+import pickle
 import random
 import subprocess
 import time
@@ -124,7 +125,8 @@ def release_model(llm):
     subprocess.run(["nvidia-smi"], check=True)
 
 
-def get_responses(samples, agent, n_gpus, n_sampling, seed, is_mc, batch_size=10):
+def get_responses(samples, agent, n_gpus, n_sampling, seed, is_mc,
+                  batch_size=10, checkpoint_path=None):
     """Run vLLM inference and return (responses, n_tokens, logprobs).
 
     logprobs shape: [n_questions][n_sampling][seq_len]  — values are token
@@ -165,7 +167,21 @@ def get_responses(samples, agent, n_gpus, n_sampling, seed, is_mc, batch_size=10
     batch_size  = min(batch_size, n_sampling)
     n_batches   = math.ceil(n_sampling / batch_size)
 
-    for b in range(n_batches):
+    # Resume from checkpoint if this job was preempted mid-run.
+    ckpt_path = checkpoint_path
+    b_start   = 0
+    if ckpt_path and os.path.exists(ckpt_path):
+        with open(ckpt_path, "rb") as f:
+            ckpt = pickle.load(f)
+        responses   = ckpt["responses"]
+        n_tokens    = ckpt["n_tokens"]
+        logprobs    = ckpt["logprobs"]
+        t_inference = ckpt["t_inference"]
+        b_start     = ckpt["next_batch"]
+        print(f"Resuming from checkpoint: batches 0–{b_start-1} already done "
+              f"({b_start}/{n_batches})")
+
+    for b in range(b_start, n_batches):
         this_n = min(batch_size, n_sampling - b * batch_size)
         params  = SamplingParams(
             temperature=TEMPERATURE,
@@ -188,6 +204,14 @@ def get_responses(samples, agent, n_gpus, n_sampling, seed, is_mc, batch_size=10
                     for pos in range(len(v.token_ids))
                 ])
 
+        if ckpt_path:
+            with open(ckpt_path, "wb") as f:
+                pickle.dump({
+                    "responses": responses, "n_tokens": n_tokens,
+                    "logprobs": logprobs, "t_inference": t_inference,
+                    "next_batch": b + 1,
+                }, f)
+
     n_questions  = len(samples)
     total_calls  = n_questions * n_sampling
     t_per_call   = t_inference / total_calls
@@ -195,6 +219,9 @@ def get_responses(samples, agent, n_gpus, n_sampling, seed, is_mc, batch_size=10
           f"{t_per_call:.4f}s per call | "
           f"{n_questions} questions × {n_sampling} samples "
           f"({n_batches} batches of {batch_size})")
+
+    if ckpt_path and os.path.exists(ckpt_path):
+        os.remove(ckpt_path)
 
     release_model(llm)
     return responses, n_tokens, logprobs, t_per_call
@@ -274,10 +301,16 @@ def main():
     print(f"Generating {args.n_sampling} responses per question "
           f"({len(samples)} questions) with {agent}…")
 
+    ckpt_dir  = os.path.join(args.output_dir, args.task)
+    os.makedirs(ckpt_dir, exist_ok=True)
+    chunk_tag = f"chunk{args.chunk}of{args.n_chunks}" if args.n_chunks > 1 else "single"
+    ckpt_path = os.path.join(ckpt_dir, f".ckpt_{chunk_tag}.pkl")
+
     responses, _, logprobs, t_per_call = get_responses(
         samples, agent, args.gpus, args.n_sampling, args.seed,
         is_mc=sample_is_mc(samples[0]),
         batch_size=args.batch_size,
+        checkpoint_path=ckpt_path,
     )
 
     all_answers = [
