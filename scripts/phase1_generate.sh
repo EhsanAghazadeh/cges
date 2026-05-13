@@ -1,0 +1,36 @@
+#!/bin/bash
+# Phase 1 — Generate 100 responses per question for one task.
+# Submit one job per task (5 total).  Results go into results/<TASK>/.
+#
+# Usage:
+#   sbatch scripts/phase1_generate.sh MATH500 Qwen
+#   sbatch scripts/phase1_generate.sh GSM8K   Qwen
+#   sbatch scripts/phase1_generate.sh MMLU_Pro Qwen
+#   sbatch scripts/phase1_generate.sh AIME24  QwenR1
+#   sbatch scripts/phase1_generate.sh GPQA    QwenR1
+#
+#SBATCH --job-name=phase1_generate
+#SBATCH --output=./slurm_output/%j_phase1_%x.out
+#SBATCH --error=./slurm_output/%j_phase1_%x.err
+#SBATCH --partition=gpu-preempt
+#SBATCH --nodes=1
+#SBATCH --ntasks-per-node=1
+#SBATCH --gres=gpu:a100:1
+#SBATCH --cpus-per-task=8
+#SBATCH --mem=40GB
+#SBATCH --time=12:00:00
+
+TASK=${1:-MATH500}
+AGENT=${2:-Qwen}
+
+module load cuda/11.8
+source /path/to/your/venv/bin/activate   # <-- update
+mkdir -p ./slurm_output
+
+python src/generate_responses.py \
+    --task        "$TASK"  \
+    --agent       "$AGENT" \
+    --gpus        1        \
+    --seed        0        \
+    --n_sampling  100      \
+    --output_dir  ./results
