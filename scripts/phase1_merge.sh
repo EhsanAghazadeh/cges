@@ -25,6 +25,7 @@
 TASK=${1:-AIME24}
 N_CHUNKS=${2:-4}
 
+cd /work/pi_ebagdasaryan_umass_edu/eaghazadeh/cges
 source /work/pi_ebagdasaryan_umass_edu/eaghazadeh/LLM_R/Symbolic-MoE/venv/bin/activate
 
 python src/merge_chunks.py \

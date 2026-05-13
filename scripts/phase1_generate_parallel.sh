@@ -40,6 +40,7 @@ else
     BATCH=16    # shorter outputs
 fi
 
+cd /work/pi_ebagdasaryan_umass_edu/eaghazadeh/cges
 module load cuda/11.8
 source /work/pi_ebagdasaryan_umass_edu/eaghazadeh/LLM_R/Symbolic-MoE/venv/bin/activate
 mkdir -p ./slurm_output

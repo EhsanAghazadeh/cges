@@ -27,7 +27,8 @@ IS_MC=${3:-""}           # pass "--is_mc" for GPQA / MMLU_Pro
 BUDGET=16
 SEED=$SLURM_ARRAY_TASK_ID
 
-source /path/to/your/venv/bin/activate   # <-- update
+cd /work/pi_ebagdasaryan_umass_edu/eaghazadeh/cges
+source /work/pi_ebagdasaryan_umass_edu/eaghazadeh/LLM_R/Symbolic-MoE/venv/bin/activate
 mkdir -p ./slurm_output
 
 # ── locate the pool CSV produced by phase1 ──────────────────────────────────
