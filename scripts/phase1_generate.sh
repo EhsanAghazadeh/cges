@@ -24,7 +24,7 @@ TASK=${1:-MATH500}
 AGENT=${2:-Qwen}
 
 module load cuda/11.8
-source /path/to/your/venv/bin/activate   # <-- update
+source /work/pi_ebagdasaryan_umass_edu/eaghazadeh/LLM_R/Symbolic-MoE/venv/bin/activate
 mkdir -p ./slurm_output
 
 python src/generate_responses.py \
