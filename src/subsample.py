@@ -13,6 +13,8 @@ Usage:
 
 import argparse
 import ast
+import sys
+sys.set_int_max_str_digits(0)
 import json
 
 import numpy as np

@@ -11,6 +11,8 @@ Usage:
 
 import argparse
 import ast
+import sys
+sys.set_int_max_str_digits(0)
 import time
 from collections import Counter
 from typing import List, Tuple

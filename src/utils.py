@@ -2,6 +2,7 @@
 
 import json
 import re
+import sys
 from math_verify import parse, verify
 
 
@@ -14,6 +15,11 @@ def is_math_equiv(ref, pred):
 
     Handles boxed LaTeX, plain strings, and letter choices such as (A) vs A.
     """
+    # Raise Python's integer-string conversion limit while calling sympy so
+    # that huge model outputs (e.g. 10^30000 written out) don't trigger the
+    # Python 3.12 security cap and flood stderr with sympy warnings.
+    old_limit = sys.get_int_max_str_digits()
+    sys.set_int_max_str_digits(0)
     try:
         if any([
             verify(parse(f"${ref}$"), parse(f"${pred}$")),
@@ -23,6 +29,8 @@ def is_math_equiv(ref, pred):
             return True
     except Exception:
         return False
+    finally:
+        sys.set_int_max_str_digits(old_limit)
     return False
 
 

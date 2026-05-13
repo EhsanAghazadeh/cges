@@ -18,6 +18,8 @@ Usage note: reward computation requires ~150 GB GPU memory (four A100s).
 
 import argparse
 import ast
+import sys
+sys.set_int_max_str_digits(0)
 import time
 
 import numpy as np
