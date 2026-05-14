@@ -44,6 +44,10 @@ fi
 cd /work/pi_ebagdasaryan_umass_edu/eaghazadeh/cges
 module load cuda/11.8
 
+# Load API keys from a private file (not committed to git).
+# Create this file once: echo 'export OPENAI_API_KEY="sk-..."' > ~/.cges_secrets
+[[ -f ~/.cges_secrets ]] && source ~/.cges_secrets
+
 # Qwen3.5 and OSS20B require vLLM >= 0.8 (Qwen3_5ForConditionalGeneration /
 # GptOssForCausalLM not in vLLM 0.7.1).  All other models use the main venv.
 VENV_MAIN=/work/pi_ebagdasaryan_umass_edu/eaghazadeh/LLM_R/Symbolic-MoE/venv
