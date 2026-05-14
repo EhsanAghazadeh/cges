@@ -59,25 +59,49 @@ def most_common_math(answers, n=None):
 # ---------------------------------------------------------------------------
 
 def last_boxed_only_string(string):
-    """Return the last \\boxed{...} expression in string, or the full string."""
+    """Return the last \\boxed{...} expression in string.
+
+    Falls back to extracting the answer from "The answer is X" or
+    "answer is X" at the end of the response when no \\boxed is found.
+    This handles models (e.g. o3-mini) that occasionally write a Unicode
+    box character instead of the LaTeX backslash.
+    """
     if not string:
         return "N/A"
-    idx = string.rfind("\\boxed")
-    if idx < 0:
-        idx = string.rfind("\\fbox")
-        if idx < 0:
-            return string
-    i, right_brace_idx, open_braces = idx, None, 0
-    while i < len(string):
-        if string[i] == "{":
-            open_braces += 1
-        if string[i] == "}":
-            open_braces -= 1
-            if open_braces == 0:
-                right_brace_idx = i
-                break
-        i += 1
-    return string[idx: right_brace_idx + 1] if right_brace_idx is not None else string
+
+    # Primary: standard LaTeX \boxed{} or \fbox{}
+    for marker in ("\\boxed", "\\fbox"):
+        idx = string.rfind(marker)
+        if idx >= 0:
+            i, right_brace_idx, open_braces = idx, None, 0
+            while i < len(string):
+                if string[i] == "{":
+                    open_braces += 1
+                elif string[i] == "}":
+                    open_braces -= 1
+                    if open_braces == 0:
+                        right_brace_idx = i
+                        break
+                i += 1
+            if right_brace_idx is not None:
+                return string[idx: right_brace_idx + 1]
+
+    # Secondary: bare "boxed{X}" without a backslash — some models (e.g. o3-mini)
+    # write a Unicode character before "boxed" instead of a LaTeX backslash.
+    m = re.search(r'boxed\{([^}]+)\}', string)
+    if m:
+        return f"\\boxed{{{m.group(1)}}}"   # normalise to standard form
+
+    # Fallback: "The answer is X" at the tail of the response.
+    tail = string[-300:]
+    m = re.search(
+        r'[Tt]he\s+(?:final\s+)?answer\s+is\s*[:\-]?\s*\$?\{?(\-?[\d/.,]+)\}?\$?',
+        tail,
+    )
+    if m:
+        return m.group(1).strip()
+
+    return string
 
 
 def remove_boxed(s):
