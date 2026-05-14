@@ -220,9 +220,6 @@ def get_responses(samples, agent, n_gpus, n_sampling, seed, is_mc,
           f"{n_questions} questions × {n_sampling} samples "
           f"({n_batches} batches of {batch_size})")
 
-    if ckpt_path and os.path.exists(ckpt_path):
-        os.remove(ckpt_path)
-
     release_model(llm)
     return responses, n_tokens, logprobs, t_per_call
 
@@ -357,6 +354,9 @@ def main():
     df["all_predictions"] = responses
     df.to_csv(out_path, index=False)
     print(f"Saved → {out_path}")
+    # Delete checkpoint only after CSV is safely on disk
+    if os.path.exists(ckpt_path):
+        os.remove(ckpt_path)
 
     # Save timing so downstream scripts can compute effective wall-clock
     import json
