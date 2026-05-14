@@ -13,10 +13,12 @@ Usage:
 
 import argparse
 import ast
-import sys
-sys.set_int_max_str_digits(0)
 import re
+import sys
+import time
 from typing import List, Tuple
+
+sys.set_int_max_str_digits(0)
 
 import numpy as np
 import pandas as pd
