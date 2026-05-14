@@ -56,7 +56,8 @@ MODEL_PATHS = {
     "Llama":     "/datasets/ai/llama3/hub/models--meta-llama--Llama-3.1-8B-Instruct/snapshots/0e9e39f249a16976918f6564b8830bc894c89659/",
     "Gemma":     "/datasets/ai/gemma/hub/models--google--gemma-2-9b-it/snapshots/1937c70277fcc5f7fb0fc772fc5bc69378996e71/",
     "Mathstral": "/datasets/ai/mixtral/hub/models--mistralai--Mathstral-7B-v0.1/snapshots/b6408c37979d6805935973ab06468089ff72ce95/",
-    "OSS20B":    "/datasets/ai/gpt/hub/models--openai--gpt-oss-20b/snapshots/2e8f8052ee2aeee907f76e08c08b9fdde8677ca8/",
+    # OSS20B (openai/gpt-oss-20b) uses architecture 'GptOssForCausalLM' which
+    # is not registered in vLLM 0.7.1.  Requires vLLM ≥ 0.8+ to run.
     # ── Thinking / reasoning models (output <think>…</think>) ───────────────
     "Qwen3.5":   "/datasets/ai/qwen3/hub/models--Qwen--Qwen3.5-9B/snapshots/c202236235762e1c871ad0ccb60c8ee5ba337b9a/",
     "QwenR1":    "/datasets/ai/deepseek/hub/models--deepseek-ai--DeepSeek-R1-Distill-Qwen-7B/snapshots/6602cadec947dbb53e64f3d8d6425320b2197247/",

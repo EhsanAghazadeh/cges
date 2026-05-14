@@ -37,8 +37,6 @@ CHUNK=$SLURM_ARRAY_TASK_ID
 # KV cache preemptions.  Larger models also need smaller batches.
 if [[ "$AGENT" == *"R1"* ]] || [[ "$AGENT" == "Qwen3.5" ]]; then
     BATCH=4     # reasoning models: long chains
-elif [[ "$AGENT" == "OSS20B" ]]; then
-    BATCH=8     # 20B model: larger memory footprint
 else
     BATCH=16    # standard 7–9B instruction models
 fi
