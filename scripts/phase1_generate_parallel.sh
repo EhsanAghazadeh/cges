@@ -32,12 +32,15 @@ AGENT=${2:-QwenR1}
 N_CHUNKS=$((SLURM_ARRAY_TASK_MAX + 1))
 CHUNK=$SLURM_ARRAY_TASK_ID
 
-# Reasoning models produce very long outputs — keep batch small to
-# avoid KV cache preemptions that crater throughput.
-if [[ "$AGENT" == *"R1"* ]]; then
-    BATCH=4     # long reasoning chains
+# Batch size controls how many samples are generated per vLLM call.
+# Reasoning models produce very long outputs — keep it small to avoid
+# KV cache preemptions.  Larger models also need smaller batches.
+if [[ "$AGENT" == *"R1"* ]] || [[ "$AGENT" == "Qwen3.5" ]]; then
+    BATCH=4     # reasoning models: long chains
+elif [[ "$AGENT" == "OSS20B" ]]; then
+    BATCH=8     # 20B model: larger memory footprint
 else
-    BATCH=16    # shorter outputs
+    BATCH=16    # standard 7–9B instruction models
 fi
 
 cd /work/pi_ebagdasaryan_umass_edu/eaghazadeh/cges

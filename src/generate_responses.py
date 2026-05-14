@@ -1,12 +1,20 @@
 """Generate LLM responses for a benchmark and save them to CSV.
 
-This script runs one model with vLLM and collects n_sampling responses per
-question together with per-token log-probabilities.  The resulting CSV is the
-shared input for all baseline and CGES evaluation scripts.
+This script supports two inference backends:
 
-Usage (see scripts/generate_responses.sh for a SLURM example):
-    python src/generate_responses.py \\
-        --task MATH500 --gpus 1 --seed 42 --n_sampling 16
+  vLLM (local)   — all models in MODEL_PATHS (default)
+  OpenAI API     — models in OPENAI_MODELS (requires OPENAI_API_KEY env var)
+
+Thinking-mode models (QwenR1, LlamaR1, Qwen3.5, …) output <think>…</think>
+blocks that are stripped before answer extraction; logprobs cover the full
+sequence including reasoning tokens.
+
+Usage:
+    # Local vLLM model
+    python src/generate_responses.py --task MATH500 --agent Qwen3.5 --gpus 1
+
+    # OpenAI API reasoning model (no GPU needed, set OPENAI_API_KEY)
+    python src/generate_responses.py --task AIME24 --agent o3-mini
 """
 
 import ast
@@ -16,6 +24,7 @@ import math
 import os
 import pickle
 import random
+import re
 import subprocess
 import time
 
@@ -42,16 +51,38 @@ from utils import (
 # ---------------------------------------------------------------------------
 
 MODEL_PATHS = {
+    # ── Non-reasoning instruction models ────────────────────────────────────
     "Qwen":      "/datasets/ai/qwen2/hub/models--Qwen--Qwen2.5-7B-Instruct/snapshots/a09a35458c702b33eeacc393d103063234e8bc28/",
-    "QwenR1":    "/datasets/ai/deepseek/hub/models--deepseek-ai--DeepSeek-R1-Distill-Qwen-7B/snapshots/6602cadec947dbb53e64f3d8d6425320b2197247/",
     "Llama":     "/datasets/ai/llama3/hub/models--meta-llama--Llama-3.1-8B-Instruct/snapshots/0e9e39f249a16976918f6564b8830bc894c89659/",
-    "LlamaR1":   "/datasets/ai/deepseek/hub/models--deepseek-ai--DeepSeek-R1-Distill-Llama-8B/snapshots/74fbf131a939963dd1e244389bb61ad0d0440a4d/",
     "Gemma":     "/datasets/ai/gemma/hub/models--google--gemma-2-9b-it/snapshots/1937c70277fcc5f7fb0fc772fc5bc69378996e71/",
     "Mathstral": "/datasets/ai/mixtral/hub/models--mistralai--Mathstral-7B-v0.1/snapshots/b6408c37979d6805935973ab06468089ff72ce95/",
+    "OSS20B":    "/datasets/ai/gpt/hub/models--openai--gpt-oss-20b/snapshots/2e8f8052ee2aeee907f76e08c08b9fdde8677ca8/",
+    # ── Thinking / reasoning models (output <think>…</think>) ───────────────
+    "Qwen3.5":   "/datasets/ai/qwen3/hub/models--Qwen--Qwen3.5-9B/snapshots/c202236235762e1c871ad0ccb60c8ee5ba337b9a/",
+    "QwenR1":    "/datasets/ai/deepseek/hub/models--deepseek-ai--DeepSeek-R1-Distill-Qwen-7B/snapshots/6602cadec947dbb53e64f3d8d6425320b2197247/",
+    "LlamaR1":   "/datasets/ai/deepseek/hub/models--deepseek-ai--DeepSeek-R1-Distill-Llama-8B/snapshots/74fbf131a939963dd1e244389bb61ad0d0440a4d/",
+    # ── 70B-scale models ────────────────────────────────────────────────────
     "Qwen72B":   "/datasets/ai/qwen/hub/models--Qwen--Qwen2.5-72B-Instruct/snapshots/495f39366efef23836d0cfae4fbe635880d2be31/",
     "Llama70B":  "/datasets/ai/llama3/hub/models--meta-llama--Llama-3.3-70B-Instruct/snapshots/6f6073b423013f6a7d4d9f39144961bfbfbc386b/",
     "Llama70BR1":"/datasets/ai/deepseek/hub/models--deepseek-ai--DeepSeek-R1-Distill-Llama-70B/snapshots/0d6d11a6ea1187363aa7b78543f824fc02e06b14/",
 }
+
+# OpenAI API models (no local weights — requires OPENAI_API_KEY).
+# Note: these models do not return per-token logprobs, so LNS/MARS confidence
+# variants are unavailable.  Only SC, ESC, ASC, and RM-based CGES will work.
+OPENAI_MODELS = {
+    "o1":      "o1",
+    "o3":      "o3",
+    "o3-mini": "o3-mini",
+    "o4-mini": "o4-mini",
+}
+
+# Models that emit <think>…</think> reasoning blocks before the final answer.
+# The blocks are stripped before answer extraction; logprobs still cover them.
+THINKING_MODELS = {"QwenR1", "LlamaR1", "Llama70BR1", "Qwen3.5"}
+
+# OpenAI reasoning models: temperature is always 1 and n>1 is not supported.
+OPENAI_REASONING_MODELS = {"o1", "o3", "o3-mini", "o4-mini"}
 
 # Default model per task used in our experiments
 TASK_MODEL = {
@@ -84,8 +115,13 @@ def seed_everything(seed: int):
     torch.backends.cudnn.deterministic = True
 
 
-def build_prompts(samples, task, is_mc):
-    """Return (reasoning_prompts, tokenizer_messages) for each sample."""
+def strip_thinking(text: str) -> str:
+    """Remove <think>…</think> blocks emitted by reasoning models."""
+    return re.sub(r"<think>.*?</think>", "", text, flags=re.DOTALL).strip()
+
+
+def build_prompts(samples, is_mc):
+    """Return one prompt string per sample."""
     prompts = []
     for s in samples:
         if is_mc:
@@ -125,25 +161,42 @@ def release_model(llm):
     subprocess.run(["nvidia-smi"], check=True)
 
 
+def _apply_chat_template(tokenizer, prompt: str, agent: str) -> str:
+    """Apply the model's chat template, enabling thinking mode where supported.
+
+    Qwen3 models (Qwen3.5, …) expose an enable_thinking kwarg in their
+    tokenizer's apply_chat_template.  We try it first; if the tokenizer does
+    not recognise the kwarg we fall back to appending the /think control token
+    directly to the user message.
+    """
+    messages = [{"role": "user", "content": prompt}]
+    if agent in THINKING_MODELS and agent.startswith("Qwen3"):
+        try:
+            return tokenizer.apply_chat_template(
+                messages, tokenize=False, add_generation_prompt=True,
+                enable_thinking=True,
+            )
+        except TypeError:
+            # Tokenizer version does not support enable_thinking — use token
+            messages = [{"role": "user", "content": prompt + "\n/think"}]
+    return tokenizer.apply_chat_template(
+        messages, tokenize=False, add_generation_prompt=True,
+    )
+
+
 def get_responses(samples, agent, n_gpus, n_sampling, seed, is_mc,
                   batch_size=10, checkpoint_path=None):
     """Run vLLM inference and return (responses, n_tokens, logprobs).
 
     logprobs shape: [n_questions][n_sampling][seq_len]  — values are token
     probabilities (not log-probabilities) of the actually generated tokens.
+    For thinking models the logprobs include the <think> block tokens.
     """
-    model_id = MODEL_PATHS[agent]
+    model_id  = MODEL_PATHS[agent]
     tokenizer = AutoTokenizer.from_pretrained(model_id, trust_remote_code=True)
 
-    raw_prompts = build_prompts(samples, None, is_mc)
-    messages = [
-        tokenizer.apply_chat_template(
-            [{"role": "user", "content": p}],
-            tokenize=False,
-            add_generation_prompt=True,
-        )
-        for p in raw_prompts
-    ]
+    raw_prompts = build_prompts(samples, is_mc)
+    messages    = [_apply_chat_template(tokenizer, p, agent) for p in raw_prompts]
 
     if agent in ("Phi", "Mistral"):
         llm = LLM(model=model_id, max_model_len=16000,
@@ -224,16 +277,74 @@ def get_responses(samples, agent, n_gpus, n_sampling, seed, is_mc,
     return responses, n_tokens, logprobs, t_per_call
 
 
-def extract_answers(responses, is_mc, num_choice):
-    """Extract final answers from raw model outputs."""
+def get_responses_openai(samples, agent, n_sampling, seed, is_mc):
+    """Collect responses from an OpenAI API reasoning model.
+
+    Returns the same (responses, n_tokens, logprobs, t_per_call) tuple as
+    get_responses().  logprobs are empty lists because the OpenAI API does not
+    expose per-token log-probabilities for reasoning models; downstream scripts
+    that require logprobs (LNS, MARS) will therefore be unavailable.
+
+    Requires OPENAI_API_KEY to be set in the environment.
+    """
+    from openai import OpenAI
+    client   = OpenAI()
+    model_id = OPENAI_MODELS[agent]
+    is_reasoning = agent in OPENAI_REASONING_MODELS
+
+    raw_prompts = build_prompts(samples, is_mc)
+    responses   = [[] for _ in range(len(samples))]
+    logprobs    = [[] for _ in range(len(samples))]
+
+    t0 = time.time()
+    for q, prompt in enumerate(raw_prompts):
+        if is_reasoning:
+            # o1/o3/o4-mini: temperature is fixed, n>1 not supported — loop
+            for i in range(n_sampling):
+                resp = client.chat.completions.create(
+                    model=model_id,
+                    messages=[{"role": "user", "content": prompt}],
+                    max_completion_tokens=MAX_TOKENS,
+                )
+                responses[q].append(resp.choices[0].message.content or "")
+                logprobs[q].append([])
+        else:
+            # Standard API model: use n= for efficiency
+            resp = client.chat.completions.create(
+                model=model_id,
+                messages=[{"role": "user", "content": prompt}],
+                max_tokens=MAX_TOKENS,
+                temperature=TEMPERATURE,
+                n=n_sampling,
+            )
+            for choice in resp.choices:
+                responses[q].append(choice.message.content or "")
+                logprobs[q].append([])
+
+    t_total  = time.time() - t0
+    t_per_call = t_total / (len(samples) * n_sampling)
+    print(f"OpenAI API: {t_total:.1f}s total | {t_per_call:.4f}s per call")
+    return responses, [[]] * len(samples), logprobs, t_per_call
+
+
+def extract_answers(responses, is_mc, num_choice, agent=None):
+    """Extract final answers from raw model outputs.
+
+    For thinking models the <think>…</think> block is stripped first so that
+    answer-extraction regexes only see the final answer portion.
+    """
+    clean = (
+        [[strip_thinking(r) for r in rs] for rs in responses]
+        if agent in THINKING_MODELS else responses
+    )
     if is_mc:
         return [
-            [get_alphabet_choice(r, num_choice=num_choice) for r in sample_responses]
-            for sample_responses in responses
+            [get_alphabet_choice(r, num_choice=num_choice) for r in rs]
+            for rs in clean
         ]
     return [
-        [remove_boxed(last_boxed_only_string(r)) for r in sample_responses]
-        for sample_responses in responses
+        [remove_boxed(last_boxed_only_string(r)) for r in rs]
+        for rs in clean
     ]
 
 
@@ -298,20 +409,28 @@ def main():
     print(f"Generating {args.n_sampling} responses per question "
           f"({len(samples)} questions) with {agent}…")
 
+    is_openai = agent in OPENAI_MODELS
     ckpt_dir  = os.path.join(args.output_dir, args.task)
     os.makedirs(ckpt_dir, exist_ok=True)
-    chunk_tag = f"chunk{args.chunk}of{args.n_chunks}" if args.n_chunks > 1 else "single"
-    ckpt_path = os.path.join(ckpt_dir, f".ckpt_{chunk_tag}.pkl")
 
-    responses, _, logprobs, t_per_call = get_responses(
-        samples, agent, args.gpus, args.n_sampling, args.seed,
-        is_mc=sample_is_mc(samples[0]),
-        batch_size=args.batch_size,
-        checkpoint_path=ckpt_path,
-    )
+    if is_openai:
+        # No chunking / checkpointing for API models
+        responses, _, logprobs, t_per_call = get_responses_openai(
+            samples, agent, args.n_sampling, args.seed,
+            is_mc=sample_is_mc(samples[0]),
+        )
+    else:
+        chunk_tag = f"chunk{args.chunk}of{args.n_chunks}" if args.n_chunks > 1 else "single"
+        ckpt_path = os.path.join(ckpt_dir, f".ckpt_{chunk_tag}.pkl")
+        responses, _, logprobs, t_per_call = get_responses(
+            samples, agent, args.gpus, args.n_sampling, args.seed,
+            is_mc=sample_is_mc(samples[0]),
+            batch_size=args.batch_size,
+            checkpoint_path=ckpt_path,
+        )
 
     all_answers = [
-        extract_answers([resp], sample_is_mc(s), num_choice)[0]
+        extract_answers([resp], sample_is_mc(s), num_choice, agent=agent)[0]
         for s, resp in zip(samples, responses)
     ]
 
@@ -354,8 +473,8 @@ def main():
     df["all_predictions"] = responses
     df.to_csv(out_path, index=False)
     print(f"Saved → {out_path}")
-    # Delete checkpoint only after CSV is safely on disk
-    if os.path.exists(ckpt_path):
+    # Delete checkpoint only after CSV is safely on disk (vLLM path only)
+    if not is_openai and os.path.exists(ckpt_path):
         os.remove(ckpt_path)
 
     # Save timing so downstream scripts can compute effective wall-clock
