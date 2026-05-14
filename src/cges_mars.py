@@ -73,11 +73,15 @@ def mars_confidence(question: str, response: str,
                     token_probs: List[float],
                     tokenizer, embedder) -> float:
     """Compute MARS confidence for one (question, response) pair."""
+    # Guard against NaN/None from pandas or non-str numpy types
+    question = str(question) if question is not None else ""
+    response = str(response) if response is not None else ""
+
     segments = split_into_segments(response)
     if not segments:
         return float(np.mean(np.log(np.clip(token_probs, 1e-10, 1.0))))
 
-    masked   = make_masked_texts(segments)
+    masked   = [str(m) for m in make_masked_texts(segments)]
     base_emb = embedder.encode(question + "\n" + response, convert_to_numpy=True)
     mask_emb = embedder.encode(masked, convert_to_numpy=True)
     sims     = cosine_similarity(mask_emb, base_emb.reshape(1, -1)).reshape(-1)
@@ -155,7 +159,7 @@ def main():
     raw_probs   = [ast.literal_eval(df["logprobs"][i]) for i in range(len(df))]
     predictions = [ast.literal_eval(df["all_predictions"][i]) for i in range(len(df))]
     all_rewards = [
-        [mars_confidence(df["question"][q], pred, probs, tokenizer, embedder)
+        [mars_confidence(df["question"].iloc[q], pred, probs, tokenizer, embedder)
          for pred, probs in zip(predictions[q], raw_probs[q])]
         for q in range(len(df))
     ]
