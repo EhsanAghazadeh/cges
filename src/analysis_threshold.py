@@ -1,19 +1,18 @@
-"""Threshold (γ) sensitivity analysis for CGES methods.
+"""Threshold (γ) sensitivity — Δ accuracy over SC@B baseline.
 
-Reads per-seed txt files and plots accuracy + average #calls as a function
-of the stopping threshold γ, for each budget limit.  Shaded bands show ±1 std
-across seeds.
+For each budget B, plots CGES_acc − SC@B_acc (percentage points) vs γ,
+averaged across seeds with ±1 std shading.  Because CGES and SC share the
+same seed's subsample, the difference is correlated and its std is much
+smaller than either method's individual std.
+
+Produces one PDF per budget level (budget4.pdf, budget8.pdf, budget16.pdf)
+plus a combined CSV summary.
 
 Usage:
     python src/analysis_threshold.py \
-        --seeds_dir results/GSM8K/seeds \
+        --seeds_dir results/GSM8K/Qwen/seeds \
         --out_dir   figures/threshold_GSM8K \
         --seeds 0 1 2 3 4 5 6 7 8 9
-
-    # New directory layout:
-    python src/analysis_threshold.py \
-        --seeds_dir results/MATH500/Qwen/seeds \
-        --out_dir   figures/threshold_MATH500_Qwen
 """
 
 import argparse
@@ -25,134 +24,153 @@ import matplotlib.pyplot as plt
 import numpy as np
 
 # ---------------------------------------------------------------------------
-# Parsers (mirrors aggregate_results.py)
+# Parsers
 # ---------------------------------------------------------------------------
 
+def parse_sc(text):
+    """Return {budget: acc} from a sc_baseline txt file."""
+    out = {}
+    for line in text.splitlines():
+        m = re.match(r"\s*(\d+)\s+([\d.]+)\s+([\d.]+)", line)
+        if m:
+            out[int(m[1])] = float(m[2])
+    return out
+
+
 def parse_cges(text):
-    rows = defaultdict(list)
+    """Return {(limit, gamma): acc} from a cges txt file."""
+    out = {}
     for line in text.splitlines():
         m = re.match(r"\s*(\d+)\s+([\d.]+)\s+([\d.]+)\s+([\d.]+)\s+([\d.]+)", line)
         if m:
-            limit = int(m[1])
-            gamma, calls, acc = float(m[2]), float(m[3]), float(m[4])
-            rows[(limit, gamma)].append((calls, acc))
-    return rows
+            limit, gamma, acc = int(m[1]), float(m[2]), float(m[4])
+            out[(limit, gamma)] = acc
+    return out
 
+
+# ---------------------------------------------------------------------------
+# Configuration
+# ---------------------------------------------------------------------------
 
 CGES_FILES = {
-    "LNS-Arith":    "cges_lns_arith",
-    "LNS-Geom":     "cges_lns_geom",
-    "DeepConf-B10": "cges_deepconf_bottom10",
-    "DeepConf-Tail":"cges_deepconf_tail",
-    "MARS":         "cges_mars",
+    "LNS-Arith":     "cges_lns_arith",
+    "LNS-Geom":      "cges_lns_geom",
+    "DeepConf-B10":  "cges_deepconf_bottom10",
+    "DeepConf-Tail": "cges_deepconf_tail",
+    "MARS":          "cges_mars",
 }
 
-LIMIT_STYLES = {4: "solid", 8: "dashed", 16: "dotted"}
 COLORS = ["#e41a1c", "#377eb8", "#4daf4a", "#984ea3", "#ff7f00"]
+BUDGETS = [4, 8, 16]
 
 
-def load_method(seeds_dir, fname, seeds):
-    """Return {(limit, gamma): [(calls, acc), …]} across seeds."""
-    combined = defaultdict(list)
-    for s in seeds:
-        path = os.path.join(seeds_dir, f"seed{s}_{fname}.txt")
-        if not os.path.exists(path):
-            continue
-        with open(path) as f:
-            rows = parse_cges(f.read())
-        for key, vals in rows.items():
-            combined[key].extend(vals)
-    return combined
-
-
-def plot_method(ax_acc, ax_calls, label, data, color):
-    limits = sorted({k[0] for k in data})
-    for limit in limits:
-        gammas = sorted({k[1] for k in data if k[0] == limit})
-        mean_acc, std_acc, mean_calls = [], [], []
-        for g in gammas:
-            vals = data[(limit, g)]
-            if not vals:
-                continue
-            calls_arr = np.array([v[0] for v in vals])
-            acc_arr   = np.array([v[1] for v in vals])
-            mean_acc.append(acc_arr.mean())
-            std_acc.append(acc_arr.std())
-            mean_calls.append(calls_arr.mean())
-
-        gammas_used = [g for g in gammas if (limit, g) in data and data[(limit, g)]]
-        ls = LIMIT_STYLES.get(limit, "solid")
-        lbl = f"{label} (B={limit})"
-
-        ax_acc.plot(gammas_used, mean_acc, color=color, linestyle=ls, label=lbl, marker="o", ms=4)
-        ax_acc.fill_between(
-            gammas_used,
-            np.array(mean_acc) - np.array(std_acc),
-            np.array(mean_acc) + np.array(std_acc),
-            alpha=0.15, color=color,
-        )
-        ax_calls.plot(gammas_used, mean_calls, color=color, linestyle=ls, marker="s", ms=4)
-
+# ---------------------------------------------------------------------------
+# Main
+# ---------------------------------------------------------------------------
 
 def main():
     parser = argparse.ArgumentParser()
     parser.add_argument("--seeds_dir", required=True)
     parser.add_argument("--out_dir",   default="figures")
     parser.add_argument("--seeds", nargs="+", type=int, default=list(range(10)))
-    parser.add_argument("--methods", nargs="+", default=list(CGES_FILES.keys()),
-                        help="Subset of methods to plot")
+    parser.add_argument("--methods", nargs="+", default=list(CGES_FILES.keys()))
     args = parser.parse_args()
 
     os.makedirs(args.out_dir, exist_ok=True)
 
-    fig, axes = plt.subplots(2, 1, figsize=(9, 7), sharex=True)
-    ax_acc, ax_calls = axes
+    # ── Load per-seed SC baseline ───────────────────────────────────────────
+    # sc_acc[seed][budget] = accuracy
+    sc_acc = {}
+    for s in args.seeds:
+        path = os.path.join(args.seeds_dir, f"seed{s}_sc.txt")
+        if os.path.exists(path):
+            with open(path) as f:
+                sc_acc[s] = parse_sc(f.read())
 
-    for color, (label, fname) in zip(COLORS, CGES_FILES.items()):
-        if label not in args.methods:
-            continue
-        data = load_method(args.seeds_dir, fname, args.seeds)
-        if not data:
-            print(f"  No data for {label} — skipping")
-            continue
-        plot_method(ax_acc, ax_calls, label, data, color)
-        print(f"  Plotted {label}")
+    # ── Load per-seed CGES results ──────────────────────────────────────────
+    # cges_acc[method][seed][(limit, gamma)] = accuracy
+    cges_acc = {m: {} for m in CGES_FILES}
+    for s in args.seeds:
+        for method, fname in CGES_FILES.items():
+            path = os.path.join(args.seeds_dir, f"seed{s}_{fname}.txt")
+            if os.path.exists(path):
+                with open(path) as f:
+                    cges_acc[method][s] = parse_cges(f.read())
 
-    ax_acc.set_ylabel("Accuracy (%)", fontsize=12)
-    ax_acc.legend(fontsize=7, ncol=3, loc="lower right")
-    ax_acc.grid(True, alpha=0.3)
+    # ── Discover gamma grid from data ───────────────────────────────────────
+    all_gammas = sorted({
+        g
+        for method in CGES_FILES
+        for s_data in cges_acc[method].values()
+        for (_, g) in s_data
+    })
 
-    ax_calls.set_ylabel("Avg #Calls", fontsize=12)
-    ax_calls.set_xlabel("Threshold γ", fontsize=12)
-    ax_calls.grid(True, alpha=0.3)
+    # ── Plot one file per budget ─────────────────────────────────────────────
+    csv_rows = ["method,budget,gamma,delta_mean,delta_std,n_seeds"]
 
-    title = os.path.basename(args.seeds_dir.rstrip("/")).replace("/seeds", "")
-    fig.suptitle(f"Threshold Sensitivity — {title}", fontsize=13, y=1.01)
-    plt.tight_layout()
+    for budget in BUDGETS:
+        fig, ax = plt.subplots(figsize=(6, 4))
+        ax.axhline(0, color="black", linewidth=0.8, linestyle="--", alpha=0.5)
 
-    out_path = os.path.join(args.out_dir, "threshold_sensitivity.pdf")
-    plt.savefig(out_path, bbox_inches="tight")
-    print(f"Saved → {out_path}")
-
-    # Also save a CSV summary
-    csv_lines = ["method,limit,gamma,mean_acc,std_acc,mean_calls,n_seeds"]
-    for label, fname in CGES_FILES.items():
-        if label not in args.methods:
-            continue
-        data = load_method(args.seeds_dir, fname, args.seeds)
-        for (limit, gamma), vals in sorted(data.items()):
-            if not vals:
+        for color, (label, _) in zip(COLORS, CGES_FILES.items()):
+            if label not in args.methods:
                 continue
-            acc_arr   = np.array([v[1] for v in vals])
-            calls_arr = np.array([v[0] for v in vals])
-            csv_lines.append(
-                f"{label},{limit},{gamma:.4f},"
-                f"{acc_arr.mean():.3f},{acc_arr.std():.3f},"
-                f"{calls_arr.mean():.3f},{len(vals)}"
-            )
+
+            gammas_used, delta_means, delta_stds = [], [], []
+
+            for g in all_gammas:
+                deltas = []
+                for s in args.seeds:
+                    if s not in sc_acc or budget not in sc_acc[s]:
+                        continue
+                    if s not in cges_acc[label]:
+                        continue
+                    if (budget, g) not in cges_acc[label][s]:
+                        continue
+                    delta = cges_acc[label][s][(budget, g)] - sc_acc[s][budget]
+                    deltas.append(delta)
+
+                if len(deltas) < 2:
+                    continue
+
+                dmean = np.mean(deltas)
+                dstd  = np.std(deltas)
+                gammas_used.append(g)
+                delta_means.append(dmean)
+                delta_stds.append(dstd)
+                csv_rows.append(
+                    f"{label},{budget},{g:.4f},{dmean:.4f},{dstd:.4f},{len(deltas)}"
+                )
+
+            if not gammas_used:
+                continue
+
+            gammas_arr = np.array(gammas_used)
+            means_arr  = np.array(delta_means)
+            stds_arr   = np.array(delta_stds)
+
+            ax.plot(gammas_arr, means_arr, color=color, marker="o",
+                    markersize=4, linewidth=1.5, label=label)
+            ax.fill_between(gammas_arr,
+                            means_arr - stds_arr,
+                            means_arr + stds_arr,
+                            alpha=0.15, color=color)
+
+        ax.set_xlabel("Threshold γ", fontsize=12)
+        ax.set_ylabel(f"Δ Accuracy over SC@{budget} (pp)", fontsize=12)
+        ax.legend(fontsize=8, loc="upper left")
+        ax.grid(True, alpha=0.3)
+        plt.tight_layout()
+
+        out_path = os.path.join(args.out_dir, f"budget{budget}.pdf")
+        plt.savefig(out_path, bbox_inches="tight")
+        plt.close()
+        print(f"Saved → {out_path}")
+
+    # ── CSV summary ─────────────────────────────────────────────────────────
     csv_path = os.path.join(args.out_dir, "threshold_sensitivity.csv")
     with open(csv_path, "w") as f:
-        f.write("\n".join(csv_lines))
+        f.write("\n".join(csv_rows))
     print(f"Saved → {csv_path}")
 
 
