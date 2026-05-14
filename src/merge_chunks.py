@@ -21,13 +21,15 @@ def _chunk_index(path):
 def main():
     parser = argparse.ArgumentParser(description="Merge chunk CSVs into one pool CSV")
     parser.add_argument("--task",        required=True)
+    parser.add_argument("--agent",       required=True,
+                        help="Agent/model key (e.g. Qwen, QwenR1, Qwen3.5)")
     parser.add_argument("--n_chunks",    type=int, required=True)
     parser.add_argument("--results_dir", default="./results")
     parser.add_argument("--output",      default=None,
                         help="Output path (auto-named if omitted)")
     args = parser.parse_args()
 
-    task_dir = os.path.join(args.results_dir, args.task)
+    task_dir = os.path.join(args.results_dir, args.task, args.agent)
     pattern  = os.path.join(task_dir, f"*_chunk*of{args.n_chunks}_with_logprobs.csv")
     chunks   = sorted(glob.glob(pattern), key=_chunk_index)
 

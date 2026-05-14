@@ -169,15 +169,17 @@ def print_table(task, t_llm_s, collected, t_conf, budget_filter=None):
 def main():
     parser = argparse.ArgumentParser(
         description="Aggregate multi-seed results and compute wall-clock time")
-    parser.add_argument("--task",       required=True)
+    parser.add_argument("--task",        required=True)
+    parser.add_argument("--agent",       required=True,
+                        help="Model key used in phase1 (e.g. Qwen, QwenR1, Qwen3.5)")
     parser.add_argument("--results_dir", default="./results")
-    parser.add_argument("--seeds",      nargs="+", type=int,
+    parser.add_argument("--seeds",       nargs="+", type=int,
                         default=list(range(10)))
-    parser.add_argument("--budget",     type=int, default=None,
+    parser.add_argument("--budget",      type=int, default=None,
                         help="Only show results at this budget/limit (e.g. 16)")
     args = parser.parse_args()
 
-    task_dir   = os.path.join(args.results_dir, args.task)
+    task_dir    = os.path.join(args.results_dir, args.task, args.agent)
     timing_path = os.path.join(task_dir, "timing.json")
 
     if not os.path.exists(timing_path):
@@ -195,7 +197,7 @@ def main():
 
     if not collected:
         print(f"No results found in {task_dir}/seeds/. "
-              "Run phase2_evaluate.sh first.")
+              f"Run: sbatch --array=0-9 scripts/phase2_evaluate.sh {args.task} {args.agent}")
         return
 
     print_table(args.task, t_llm_s, collected, t_conf,

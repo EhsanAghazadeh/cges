@@ -32,15 +32,17 @@ source /work/pi_ebagdasaryan_umass_edu/eaghazadeh/LLM_R/Symbolic-MoE/venv/bin/ac
 mkdir -p ./slurm_output
 
 # ── locate the pool CSV produced by phase1 ──────────────────────────────────
-POOL_CSV=$(ls ./results/${TASK}/self_con_seed0_budget100_*.csv 2>/dev/null | head -1)
+# Results are stored under results/{TASK}/{AGENT}/ since multiple models
+# can be evaluated on the same task.
+POOL_CSV=$(ls ./results/${TASK}/${AGENT}/self_con_seed0_budget100_*_with_logprobs.csv 2>/dev/null | grep -v chunk | head -1)
 if [[ -z "$POOL_CSV" ]]; then
-    echo "ERROR: no pool CSV found for ${TASK}. Run phase1 first." >&2
+    echo "ERROR: no merged pool CSV found in ./results/${TASK}/${AGENT}/. Run phase1 + merge first." >&2
     exit 1
 fi
 echo "Pool CSV: $POOL_CSV"
 
 # ── Step 1: subsample budget responses for this seed ────────────────────────
-SUB_DIR="./results/${TASK}/seeds"
+SUB_DIR="./results/${TASK}/${AGENT}/seeds"
 mkdir -p "$SUB_DIR"
 SUB_CSV="${SUB_DIR}/seed${SEED}_budget${BUDGET}.csv"
 
@@ -111,12 +113,16 @@ python src/cges_lns.py "$SUB_CSV" \
     | tee "${SUB_DIR}/seed${SEED}_cges_deepconf_tail.txt"
 
 # ── Step 6: CGES MARS ────────────────────────────────────────────────────────
-# Requires the tokeniser for the model used in phase1.
-# Update TOKENIZER_PATH to match the model used for this task.
-TOKENIZER_PATH="/datasets/ai/qwen2/hub/models--Qwen--Qwen2.5-7B-Instruct/snapshots/a09a35458c702b33eeacc393d103063234e8bc28/"
-if [[ "$AGENT" == "QwenR1" ]]; then
-    TOKENIZER_PATH="/datasets/ai/deepseek/hub/models--deepseek-ai--DeepSeek-R1-Distill-Qwen-7B/snapshots/6602cadec947dbb53e64f3d8d6425320b2197247/"
-fi
+# Tokenizer path is inferred automatically from AGENT.
+case "$AGENT" in
+    QwenR1)    TOKENIZER_PATH="/datasets/ai/deepseek/hub/models--deepseek-ai--DeepSeek-R1-Distill-Qwen-7B/snapshots/6602cadec947dbb53e64f3d8d6425320b2197247/" ;;
+    LlamaR1)   TOKENIZER_PATH="/datasets/ai/deepseek/hub/models--deepseek-ai--DeepSeek-R1-Distill-Llama-8B/snapshots/74fbf131a939963dd1e244389bb61ad0d0440a4d/" ;;
+    Qwen3.5)   TOKENIZER_PATH="/datasets/ai/qwen3/hub/models--Qwen--Qwen3.5-9B/snapshots/c202236235762e1c871ad0ccb60c8ee5ba337b9a/" ;;
+    OSS20B)    TOKENIZER_PATH="/datasets/ai/gpt/hub/models--openai--gpt-oss-20b/snapshots/2e8f8052ee2aeee907f76e08c08b9fdde8677ca8/" ;;
+    Llama)     TOKENIZER_PATH="/datasets/ai/llama3/hub/models--meta-llama--Llama-3.1-8B-Instruct/snapshots/0e9e39f249a16976918f6564b8830bc894c89659/" ;;
+    Mathstral) TOKENIZER_PATH="/datasets/ai/mixtral/hub/models--mistralai--Mathstral-7B-v0.1/snapshots/b6408c37979d6805935973ab06468089ff72ce95/" ;;
+    *)         TOKENIZER_PATH="/datasets/ai/qwen2/hub/models--Qwen--Qwen2.5-7B-Instruct/snapshots/a09a35458c702b33eeacc393d103063234e8bc28/" ;;
+esac
 
 echo "--- CGES MARS ---"
 python src/cges_mars.py "$SUB_CSV" \

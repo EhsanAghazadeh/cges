@@ -410,8 +410,11 @@ def main():
           f"({len(samples)} questions) with {agent}…")
 
     is_openai = agent in OPENAI_MODELS
-    ckpt_dir  = os.path.join(args.output_dir, args.task)
-    os.makedirs(ckpt_dir, exist_ok=True)
+    # Each (task, agent) pair gets its own subdirectory so multiple models
+    # for the same task don't collide: results/{TASK}/{AGENT}/
+    task_agent_dir = os.path.join(args.output_dir, args.task, agent)
+    os.makedirs(task_agent_dir, exist_ok=True)
+    ckpt_dir = task_agent_dir
 
     if is_openai:
         # No chunking / checkpointing for API models
@@ -456,14 +459,12 @@ def main():
 
     print(f"Self-consistency accuracy (budget={args.n_sampling}): {acc}%")
 
-    os.makedirs(args.output_dir, exist_ok=True)
     chunk_suffix = f"_chunk{args.chunk}of{args.n_chunks}" if args.n_chunks > 1 else ""
-    out_path = (
-        f"{args.output_dir}/{args.task}/"
+    out_path = os.path.join(
+        task_agent_dir,
         f"self_con_seed{args.seed}_budget{args.n_sampling}"
-        f"_acc{acc}_models[{agent}]{chunk_suffix}_with_logprobs.csv"
+        f"_acc{acc}{chunk_suffix}_with_logprobs.csv",
     )
-    os.makedirs(os.path.dirname(out_path), exist_ok=True)
 
     df = pd.DataFrame(samples)
     df["pred"]            = final_preds
@@ -486,7 +487,7 @@ def main():
         "n_sampling":         args.n_sampling,
         "t_per_llm_call_s":   t_per_call,
     }
-    timing_path = os.path.join(args.output_dir, args.task, "timing.json")
+    timing_path = os.path.join(task_agent_dir, "timing.json")
     with open(timing_path, "w") as f:
         json.dump(timing, f, indent=2)
     print(f"Timing → {timing_path}  (t_per_llm_call={t_per_call:.4f}s)")
