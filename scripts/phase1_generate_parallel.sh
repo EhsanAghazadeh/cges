@@ -43,7 +43,18 @@ fi
 
 cd /work/pi_ebagdasaryan_umass_edu/eaghazadeh/cges
 module load cuda/11.8
-source /work/pi_ebagdasaryan_umass_edu/eaghazadeh/LLM_R/Symbolic-MoE/venv/bin/activate
+
+# Qwen3.5 and OSS20B require vLLM >= 0.8 (Qwen3_5ForConditionalGeneration /
+# GptOssForCausalLM not in vLLM 0.7.1).  All other models use the main venv.
+VENV_MAIN=/work/pi_ebagdasaryan_umass_edu/eaghazadeh/LLM_R/Symbolic-MoE/venv
+VENV_NEW=/work/pi_ebagdasaryan_umass_edu/eaghazadeh/cges/venv_new
+
+if [[ "$AGENT" == "Qwen3.5" ]] || [[ "$AGENT" == "OSS20B" ]]; then
+    source "${VENV_NEW}/bin/activate"
+else
+    source "${VENV_MAIN}/bin/activate"
+fi
+
 mkdir -p ./slurm_output
 
 echo "Task: ${TASK} | Agent: ${AGENT} | Chunk: ${CHUNK}/${N_CHUNKS} | Batch: ${BATCH}"
