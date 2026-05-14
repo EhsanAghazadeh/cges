@@ -184,6 +184,23 @@ def _apply_chat_template(tokenizer, prompt: str, agent: str) -> str:
     )
 
 
+def _preregister_config(model_id: str):
+    """Load the HuggingFace config with trust_remote_code and register its
+    class in transformers' global CONFIG_MAPPING so that subsequent calls
+    (including vLLM's internal AutoConfig.from_pretrained) succeed even when
+    the model_type is not built into the installed transformers version."""
+    from transformers import AutoConfig
+    from transformers.models.auto.configuration_auto import CONFIG_MAPPING
+    try:
+        cfg = AutoConfig.from_pretrained(model_id, trust_remote_code=True)
+        model_type = cfg.model_type
+        if model_type not in CONFIG_MAPPING:
+            CONFIG_MAPPING.register(model_type, type(cfg))
+            print(f"Pre-registered custom config type '{model_type}' for {model_id}")
+    except Exception as e:
+        print(f"Warning: could not pre-register config for {model_id}: {e}")
+
+
 def get_responses(samples, agent, n_gpus, n_sampling, seed, is_mc,
                   batch_size=10, checkpoint_path=None):
     """Run vLLM inference and return (responses, n_tokens, logprobs).
@@ -197,6 +214,12 @@ def get_responses(samples, agent, n_gpus, n_sampling, seed, is_mc,
 
     raw_prompts = build_prompts(samples, is_mc)
     messages    = [_apply_chat_template(tokenizer, p, agent) for p in raw_prompts]
+
+    # Some models (e.g. OSS20B with model_type='gpt_oss') use custom config
+    # classes that are not registered in older transformers versions.  vLLM
+    # v0.7.x does not always propagate trust_remote_code to its AutoConfig
+    # call, so we pre-register the config class here before vLLM loads it.
+    _preregister_config(model_id)
 
     if agent in ("Phi", "Mistral"):
         llm = LLM(model=model_id, max_model_len=16000,
