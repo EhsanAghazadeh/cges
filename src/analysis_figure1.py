@@ -116,20 +116,22 @@ def main():
         for q in range(len(df)):
             answers = all_answers[q]
             gold    = str(golds[q])
-            n_correct = sum(is_math_equiv(a, gold) for a in answers)
-            if n_correct < len(answers) / 2:   # minority-correct question
-                sc_answer   = sc_pred(answers)
+            sc_answer = sc_pred(answers)
+            # "SC-wrong" questions: SC@budget predicts incorrectly.
+            # These are the cases where CGES can add value by using
+            # confidence to override the plurality vote.
+            if not is_math_equiv(sc_answer, gold):
                 cges_answer = cges_preds[q]
-                minority_sc.append(is_math_equiv(sc_answer, gold))
+                minority_sc.append(False)   # SC is wrong by definition
                 minority_cges.append(is_math_equiv(cges_answer, gold))
 
-        n_minority = sum(
+        n_sc_wrong = sum(
             1 for q_idx, answers in enumerate(all_answers)
-            if sum(is_math_equiv(a, str(golds[q_idx])) for a in answers) < len(answers) / 2
+            if not is_math_equiv(sc_pred(answers), str(golds[q_idx]))
         )
         print(f"  Seed {seed}: {len(df)} questions, "
               f"avg calls={np.mean(per_q_calls):.2f}, "
-              f"minority-correct={n_minority}")
+              f"SC-wrong={n_sc_wrong}")
 
     if not all_calls:
         print("No data found.")
@@ -174,7 +176,7 @@ def main():
             axes[1].text(bar.get_x() + bar.get_width() / 2, bar.get_height() + 0.5,
                          f"{val:.1f}%", ha="center", fontsize=11, fontweight="bold")
         axes[1].set_ylabel("Accuracy (%)", fontsize=12)
-        axes[1].set_title(f"Minority-Correct Questions (n={n})", fontsize=12)
+        axes[1].set_title(f"Questions Where SC@{args.limit} is Wrong (n={n})", fontsize=12)
         axes[1].set_ylim(0, max(sc_acc, cges_acc) * 1.25)
         axes[1].grid(axis="y", alpha=0.3)
     else:
@@ -192,8 +194,8 @@ def main():
     print(f"Mean calls: {np.mean(all_calls):.3f} ± {np.std(all_calls):.3f}")
     print(f"Stop at 1: {call_counts.get(1,0)/len(all_calls)*100:.1f}%")
     if minority_sc:
-        print(f"Minority-correct questions: {len(minority_sc)}")
-        print(f"  SC  accuracy: {np.mean(minority_sc)*100:.1f}%")
+        print(f"SC-wrong questions: {len(minority_sc)}")
+        print(f"  SC   accuracy: 0.0%  (wrong by definition)")
         print(f"  CGES accuracy: {np.mean(minority_cges)*100:.1f}%")
 
 
