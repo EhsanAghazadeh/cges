@@ -388,6 +388,8 @@ def parse_args():
                    help="Responses to collect per question")
     p.add_argument("--test_file",  default=None,
                    help="Path to test JSON (defaults to ./data/{task}_test.json)")
+    p.add_argument("--max_questions", type=int, default=None,
+                   help="Truncate dataset to this many questions (useful for smoke tests)")
     p.add_argument("--output_dir", default="./results",
                    help="Directory for output CSV files")
     p.add_argument("--batch_size", type=int, default=10,
@@ -420,6 +422,10 @@ def main():
               f"questions {start}–{end-1} ({len(samples)} questions)")
     else:
         samples = all_samples
+
+    if args.max_questions:
+        samples = samples[:args.max_questions]
+        print(f"Smoke-test mode: using first {len(samples)} questions only")
 
     # Determine question type per sample (falls back to task-level heuristic)
     def sample_is_mc(s):
