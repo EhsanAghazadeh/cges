@@ -45,7 +45,8 @@ import pandas as pd
 # Display names for methods (LaTeX-safe)
 METHOD_LABELS = {
     "SC":                   r"SC",
-    "ESC":                  r"ESC",
+    "ESC_w4":               r"ESC ($w$=4)",
+    "ESC_w8":               r"ESC ($w$=8)",
     "ASC_beta":             r"ASC-$\beta$",
     "ASC_dir":              r"ASC-Dir",
     "CGES_LNS_arith":       r"CGES-LNS (arith)",
@@ -56,7 +57,7 @@ METHOD_LABELS = {
     "CGES_RM":              r"CGES-RM",
 }
 
-BASELINE_METHODS = ["SC", "ESC", "ASC_beta", "ASC_dir"]
+BASELINE_METHODS = ["SC", "ESC_w4", "ESC_w8", "ASC_beta", "ASC_dir"]
 CGES_METHODS     = ["CGES_LNS_arith", "CGES_LNS_geom",
                     "CGES_DeepConf_bot10", "CGES_DeepConf_tail",
                     "CGES_MARS", "CGES_RM"]
@@ -91,13 +92,24 @@ def sc_acc(df, task, budget):
 
 
 def get_baseline_row(df, task, method, budget):
-    """Return (mean_acc, std_acc, mean_calls, std_calls, wall_ms) for a baseline."""
-    # For ESC/ASC: pick the row at the given budget limit
-    rows = df[(df["task"] == task) & (df["method"] == method) &
-              (df["limit"] == budget)]
+    """Return the best row for a baseline method at the given budget.
+
+    SC  — limit column = budget value → filter limit == budget.
+    ASC — limit column = llm_call_limit → filter limit == budget.
+    ESC — limit column = window size (4 or 8), independent of budget
+          → no limit filter; pick the window with highest accuracy.
+    """
+    if method == "ESC_w4":
+        rows = df[(df["task"] == task) & (df["method"] == "ESC") &
+                  (df["limit"] == 4)]
+    elif method == "ESC_w8":
+        rows = df[(df["task"] == task) & (df["method"] == "ESC") &
+                  (df["limit"] == 8)]
+    else:
+        rows = df[(df["task"] == task) & (df["method"] == method) &
+                  (df["limit"] == budget)]
     if rows.empty:
         return None
-    # Pick row with highest accuracy (best window/threshold at this budget)
     best = rows.loc[rows["mean_acc"].idxmax()]
     return {
         "mean_acc":   float(best["mean_acc"]),
@@ -328,7 +340,7 @@ def make_table3(df, task, budgets, best_cges, out_dir):
         cells = []
         for b in budgets:
             sc_mean, _ = sc_acc(df, task, b)
-            if method in BASELINE_METHODS or method == "SC":
+            if method in BASELINE_METHODS:
                 r = get_baseline_row(df, task, method, b)
                 if r is None and method == "SC":
                     rows_sc = df[(df["task"] == task) & (df["method"] == "SC") &

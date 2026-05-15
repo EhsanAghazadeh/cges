@@ -133,9 +133,12 @@ def build_rows(task, t_llm_s, collected, t_conf, budget_filter=None):
         tc_ms = t_conf.get(method, 0.0)
         for key, seed_vals in sorted(key_data.items()):
             if budget_filter is not None:
-                budget_key = key if not isinstance(key, tuple) else key[0]
-                if budget_key != budget_filter:
-                    continue
+                # ESC's key is the window size (4/8), not the budget limit —
+                # always include ESC rows so they appear in the saved CSV.
+                if method != "ESC":
+                    budget_key = key if not isinstance(key, tuple) else key[0]
+                    if budget_key != budget_filter:
+                        continue
 
             calls_arr  = np.array([v[0] for v in seed_vals])
             acc_arr    = np.array([v[1] for v in seed_vals])
