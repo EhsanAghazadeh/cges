@@ -57,7 +57,7 @@ def compute_prm_rewards(df, model, tokenizer, is_mc: bool):
     """Run the PRM over all responses and return rewards[q][s] = list of step scores."""
     all_rewards = []
     for idx, question in enumerate(df["question"]):
-        preds = ast.literal_eval(df["all_predictions"][idx])
+        preds = ast.literal_eval(df["all_predictions"].iloc[idx])
         row   = []
         for response in preds:
             if is_mc:
@@ -97,7 +97,7 @@ def compute_prm_rewards(df, model, tokenizer, is_mc: bool):
 def evaluate(df, all_rewards, threshold, llm_call_limit):
     # Use the last step's reward as the response-level confidence
     confidences = [[steps[-1] for steps in q_rewards] for q_rewards in all_rewards]
-    all_answers = [ast.literal_eval(df["all_answers"][i]) for i in range(len(df))]
+    all_answers = [ast.literal_eval(df["all_answers"].iloc[i]) for i in range(len(df))]
 
     scores = [
         compute_answer_scores(all_answers[q][:1], confidences[q][:1])
@@ -123,7 +123,7 @@ def evaluate(df, all_rewards, threshold, llm_call_limit):
         max(((k, v) for k, v in s.items() if k is not None), key=lambda x: x[1])[0]
         for s in scores
     ]
-    correct = [is_math_equiv(p, str(df["gold_answer"][i]))
+    correct = [is_math_equiv(p, str(df["gold_answer"].iloc[i]))
                for i, p in enumerate(preds)]
     acc = round(sum(correct) / len(correct) * 100, 2)
     return num_calls / len(df), acc, per_sample_calls, preds
