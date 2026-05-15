@@ -126,6 +126,44 @@ def load_results(task_dir, seeds):
     return collected, t_conf
 
 
+def build_rows(task, t_llm_s, collected, t_conf, budget_filter=None):
+    """Return list of result dicts, one per (method, key)."""
+    rows = []
+    for method, key_data in sorted(collected.items()):
+        tc_ms = t_conf.get(method, 0.0)
+        for key, seed_vals in sorted(key_data.items()):
+            if budget_filter is not None:
+                budget_key = key if not isinstance(key, tuple) else key[0]
+                if budget_key != budget_filter:
+                    continue
+
+            calls_arr  = np.array([v[0] for v in seed_vals])
+            acc_arr    = np.array([v[1] for v in seed_vals])
+            mean_calls = calls_arr.mean()
+            std_calls  = calls_arr.std()
+            mean_acc   = acc_arr.mean()
+            std_acc    = acc_arr.std()
+            wall_ms    = mean_calls * (t_llm_s * 1000 + tc_ms)
+
+            limit = key if not isinstance(key, tuple) else key[0]
+            gamma = None if not isinstance(key, tuple) else key[1]
+
+            rows.append({
+                "task":       task,
+                "method":     method,
+                "limit":      limit,
+                "gamma":      gamma,
+                "mean_calls": round(mean_calls, 4),
+                "std_calls":  round(std_calls,  4),
+                "mean_acc":   round(mean_acc,   4),
+                "std_acc":    round(std_acc,    4),
+                "t_conf_ms":  round(tc_ms,      4),
+                "wall_ms_q":  round(wall_ms,    2),
+                "n_seeds":    len(seed_vals),
+            })
+    return rows
+
+
 def print_table(task, t_llm_s, collected, t_conf, budget_filter=None):
     print(f"\n{'='*80}")
     print(f"Task: {task}   |   T_llm = {t_llm_s*1000:.2f} ms/call")
@@ -134,34 +172,14 @@ def print_table(task, t_llm_s, collected, t_conf, budget_filter=None):
           f"{'T_conf(ms)':>11} {'WallClk(ms/q)':>14}")
     print(f"{'-'*80}")
 
-    for method, key_data in sorted(collected.items()):
-        tc_ms = t_conf.get(method, 0.0)
-
-        for key, seed_vals in sorted(key_data.items()):
-            if budget_filter is not None:
-                # key is budget (SC/ESC) or (limit, gamma) (CGES)
-                budget_key = key if not isinstance(key, tuple) else key[0]
-                if budget_key != budget_filter:
-                    continue
-
-            calls_arr = np.array([v[0] for v in seed_vals])
-            acc_arr   = np.array([v[1] for v in seed_vals])
-
-            mean_calls = calls_arr.mean()
-            std_calls  = calls_arr.std()
-            mean_acc   = acc_arr.mean()
-            std_acc    = acc_arr.std()
-
-            # Effective wall-clock per question (ms)
-            # = avg_calls × (T_llm + T_confidence_per_response)
-            wall_ms = mean_calls * (t_llm_s * 1000 + tc_ms)
-
-            key_str = str(key) if not isinstance(key, tuple) else f"B={key[0]} γ={key[1]:.3f}"
-            print(f"{method:<22} {key_str:<12} "
-                  f"{mean_calls:>6.2f}±{std_calls:.2f}  "
-                  f"{mean_acc:>6.2f}±{std_acc:.2f}  "
-                  f"{tc_ms:>11.2f}  "
-                  f"{wall_ms:>14.1f}")
+    for row in build_rows(task, t_llm_s, collected, t_conf, budget_filter):
+        key_str = (str(row["limit"]) if row["gamma"] is None
+                   else f"B={row['limit']} γ={row['gamma']:.3f}")
+        print(f"{row['method']:<22} {key_str:<12} "
+              f"{row['mean_calls']:>6.2f}±{row['std_calls']:.2f}  "
+              f"{row['mean_acc']:>6.2f}±{row['std_acc']:.2f}  "
+              f"{row['t_conf_ms']:>11.2f}  "
+              f"{row['wall_ms_q']:>14.1f}")
 
     print()
 
@@ -177,6 +195,8 @@ def main():
                         default=list(range(10)))
     parser.add_argument("--budget",      type=int, default=None,
                         help="Only show results at this budget/limit (e.g. 16)")
+    parser.add_argument("--out_csv",     default=None,
+                        help="Save results table to this CSV path")
     args = parser.parse_args()
 
     task_dir    = os.path.join(args.results_dir, args.task, args.agent)
@@ -202,6 +222,16 @@ def main():
 
     print_table(args.task, t_llm_s, collected, t_conf,
                 budget_filter=args.budget)
+
+    if args.out_csv:
+        import csv
+        rows = build_rows(args.task, t_llm_s, collected, t_conf,
+                          budget_filter=args.budget)
+        with open(args.out_csv, "w", newline="") as f:
+            writer = csv.DictWriter(f, fieldnames=rows[0].keys())
+            writer.writeheader()
+            writer.writerows(rows)
+        print(f"Saved → {args.out_csv}")
 
 
 if __name__ == "__main__":
