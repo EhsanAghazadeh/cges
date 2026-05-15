@@ -138,6 +138,9 @@ def main():
                         help="MC task — use letter-answer PRM prompt")
     parser.add_argument("--rewards_file", default=None,
                         help="Pre-computed rewards CSV (skips PRM inference)")
+    parser.add_argument("--t_conf_ms", type=float, default=None,
+                        help="PRM ms/response from the pool-scoring run "
+                             "(for wall-clock reporting in per-seed txt files)")
     parser.add_argument("--thresholds", nargs="+", type=float,
                         default=[0.8, 0.9, 0.95, 0.99, 0.999])
     parser.add_argument("--llm_call_limit_list", nargs="+", type=int, default=[16])
@@ -172,13 +175,14 @@ def main():
 
     n_responses = sum(len(r) for r in all_rewards)
     if args.rewards_file:
-        t_conf_per = 0.0   # pre-computed; timing was captured during caching run
+        # Use the timing passed from the pool-scoring run so that
+        # aggregate_results.py can compute accurate wall-clock estimates.
+        t_conf_per = args.t_conf_ms if args.t_conf_ms is not None else 0.0
         print(f"Confidence: RM (pre-computed rewards, {n_responses} responses)")
     else:
-        # timing was printed inside compute_prm_rewards; approximate here
-        t_conf_per = 0.0
+        t_conf_per = t_rm_per * 1000   # already computed above
         print(f"Confidence: RM (PRM last-step reward, {n_responses} responses)")
-    print(f"Note: RM t_per_response logged during reward computation phase.")
+    print(f"{t_conf_per:.4f}ms per response")
 
     print(f"{'limit':>6}  {'gamma':>7}  {'#Calls':>8}  {'Acc (%)':>8}  {'Eval time (s)':>14}")
     print("-" * 52)

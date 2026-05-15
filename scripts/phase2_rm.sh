@@ -47,9 +47,15 @@ mkdir -p "$SUB_DIR"
 
 # -- Compute PRM rewards for the full pool (once) ----------------------------
 echo "Computing PRM rewards for $POOL_CSV ..."
+POOL_LOG="${TASK_AGENT_DIR}/prm_pool_timing.txt"
 python src/cges_rm.py "$POOL_CSV" \
     $IS_MC \
-    --output_file "$REWARDS_FILE"
+    --output_file "$REWARDS_FILE" | tee "$POOL_LOG"
+
+# Extract ms/response from the pool run for accurate wall-clock reporting
+T_CONF_MS=$(grep "ms per response" "$POOL_LOG" | grep -oP "[\d.]+(?=ms per response)" | head -1)
+T_CONF_MS=${T_CONF_MS:-0.0}
+echo "PRM timing: ${T_CONF_MS}ms per response (will be passed to seed evaluations)"
 
 # -- Evaluate CGES-RM for each seed using subsampled rewards -----------------
 for SEED in $(seq 0 9); do
@@ -89,6 +95,7 @@ PYEOF
     echo "--- CGES RM seed $SEED ---"
     python src/cges_rm.py "$SUB_CSV" \
         --rewards_file "$SEED_REWARDS" \
+        --t_conf_ms    "$T_CONF_MS"   \
         --thresholds $THRESHOLDS \
         --llm_call_limit_list 4 8 16 \
         | tee "${SUB_DIR}/seed${SEED}_cges_rm.txt"
