@@ -8,6 +8,7 @@
 #   sbatch --array=0-7 scripts/phase1_generate_parallel.sh MATH500  Qwen
 #   sbatch --array=0-7 scripts/phase1_generate_parallel.sh GSM8K    Qwen
 #   sbatch --array=0-7 scripts/phase1_generate_parallel.sh MMLU_Pro Qwen
+# sbatch --array=0-3 scripts/phase1_generate_parallel.sh MATH500  QwenR1-14
 #
 # N_CHUNKS must match the --array upper bound + 1  (e.g. --array=0-3 → N_CHUNKS=4).
 # After all array jobs finish, run merge_chunks.py to combine into one CSV:
@@ -21,8 +22,8 @@
 #SBATCH --ntasks-per-node=1
 #SBATCH --gres=gpu:a100:1
 #SBATCH --cpus-per-task=8
-#SBATCH --mem=40GB
-#SBATCH --time=06:00:00
+#SBATCH --mem=20GB
+#SBATCH --time=10:00:00
 #SBATCH --requeue
 
 TASK=${1:-AIME24}

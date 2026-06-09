@@ -19,7 +19,7 @@
 #SBATCH --ntasks-per-node=1
 #SBATCH --gres=gpu:a100:4
 #SBATCH --cpus-per-task=16
-#SBATCH --mem=80GB
+#SBATCH --mem=10GB
 #SBATCH --time=12:00:00
 
 TASK=${1:-MATH500}

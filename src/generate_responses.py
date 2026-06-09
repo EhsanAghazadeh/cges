@@ -61,6 +61,7 @@ MODEL_PATHS = {
     # ── Thinking / reasoning models (output <think>…</think>) ───────────────
     "Qwen3.5":   "/datasets/ai/qwen3/hub/models--Qwen--Qwen3.5-9B/snapshots/c202236235762e1c871ad0ccb60c8ee5ba337b9a/",
     "QwenR1":    "/datasets/ai/deepseek/hub/models--deepseek-ai--DeepSeek-R1-Distill-Qwen-7B/snapshots/6602cadec947dbb53e64f3d8d6425320b2197247/",
+    "QwenR1-14B":"/datasets/ai/deepseek/hub/models--deepseek-ai--DeepSeek-R1-Distill-Qwen-14B/snapshots/5ee96d8a09692e87087a6e0496d87124a1cdc3fe/",
     "LlamaR1":   "/datasets/ai/deepseek/hub/models--deepseek-ai--DeepSeek-R1-Distill-Llama-8B/snapshots/74fbf131a939963dd1e244389bb61ad0d0440a4d/",
     # ── 70B-scale models ────────────────────────────────────────────────────
     "Qwen72B":   "/datasets/ai/qwen/hub/models--Qwen--Qwen2.5-72B-Instruct/snapshots/495f39366efef23836d0cfae4fbe635880d2be31/",
@@ -80,7 +81,7 @@ OPENAI_MODELS = {
 
 # Models that emit <think>…</think> reasoning blocks before the final answer.
 # The blocks are stripped before answer extraction; logprobs still cover them.
-THINKING_MODELS = {"QwenR1", "LlamaR1", "Llama70BR1", "Qwen3.5"}
+THINKING_MODELS = {"QwenR1", "QwenR1-14B", "LlamaR1", "Llama70BR1", "Qwen3.5"}
 
 # OpenAI reasoning models: temperature is always 1 and n>1 is not supported.
 OPENAI_REASONING_MODELS = {"o1", "o3", "o3-mini", "o4-mini"}
@@ -147,7 +148,11 @@ def release_model(llm):
     """Cleanly destroy a vLLM engine and free GPU memory."""
     destroy_model_parallel()
     destroy_distributed_environment()
-    del llm.llm_engine.model_executor
+    # Attribute name changed between vLLM versions — ignore if absent
+    try:
+        del llm.llm_engine.model_executor
+    except AttributeError:
+        pass
     if hasattr(llm, "engine"):
         del llm.engine
     del llm

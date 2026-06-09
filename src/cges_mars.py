@@ -22,6 +22,7 @@ sys.set_int_max_str_digits(0)
 
 import numpy as np
 import pandas as pd
+import torch
 from sentence_transformers import SentenceTransformer
 from sklearn.metrics.pairwise import cosine_similarity
 from transformers import AutoTokenizer
@@ -29,17 +30,75 @@ from transformers import AutoTokenizer
 from score import compute_answer_scores
 from utils import is_math_equiv
 
-# Paragraph-level segment delimiter
+# ---------------------------------------------------------------------------
+# Paragraph-level segment delimiter for standard models
 SEGMENT_DELIMITER = "\n\n"
+
+# Reasoning models use thinking-step markers as segment boundaries
+THINKING_AGENTS = {"QwenR1", "LlamaR1"}
+THINKING_PHRASES = [
+    "But wait",
+    "Wait",
+    "Alternatively",
+    "Is there another way to think about this?",
+    "But let me double-check",
+    "But hold on",
+]
+_THINKING_PATTERN = re.compile(
+    r"(?=" + "|".join(re.escape(p) for p in THINKING_PHRASES) + r")"
+)
+
+
+# ---------------------------------------------------------------------------
+# String safety + embedding helpers
+# ---------------------------------------------------------------------------
+
+def _safe_str(t) -> str:
+    """Coerce to a plain Python str that Rust-backed fast tokenizers accept.
+
+    Handles: None/NaN, numpy.str_, lone surrogates, NUL bytes — all of which
+    surface as the cryptic 'TextEncodeInput must be Union[...]' error.
+    """
+    if t is None or (isinstance(t, float) and np.isnan(t)):
+        return ""
+    t = str(t)
+    try:
+        t = t.encode("utf-8", errors="replace").decode("utf-8")
+    except Exception:
+        return ""
+    return t.replace("\x00", "")
+
+
+def _embed(embedder: SentenceTransformer, texts: List[str]) -> np.ndarray:
+    """Encode texts via tokenize+forward.
+
+    Pre-truncates to the model's actual token budget (~1536 chars for
+    all-MiniLM-L6-v2 / 256 tokens) because sentence-transformers 5.x
+    preprocess() crashes on very long inputs before it can truncate them.
+    """
+    max_chars = getattr(embedder, "max_seq_length", 256) * 6
+    truncated = []
+    for t in texts:
+        t = _safe_str(t)
+        truncated.append(t[:max_chars] if t else " ")
+    features = embedder.tokenize(truncated)
+    features = {k: v.to(embedder.device) if hasattr(v, "to") else v
+                for k, v in features.items()}
+    with torch.no_grad():
+        out = embedder.forward(features)
+    return out["sentence_embedding"].cpu().numpy()
 
 
 # ---------------------------------------------------------------------------
 # MARS scoring helpers
 # ---------------------------------------------------------------------------
 
-def split_into_segments(text: str) -> List[str]:
-    """Split on paragraph breaks; discard empty segments."""
-    parts = re.split(rf"(?={re.escape(SEGMENT_DELIMITER)})", text)
+def split_into_segments(text: str, agent: str = None) -> List[str]:
+    """Split response into segments; strategy depends on model type."""
+    if agent in THINKING_AGENTS:
+        parts = _THINKING_PATTERN.split(text)
+    else:
+        parts = re.split(rf"(?={re.escape(SEGMENT_DELIMITER)})", text)
     return [p for p in parts if p.strip()]
 
 
@@ -54,6 +113,7 @@ def segment_token_spans(text: str, segments: List[str],
     """Map each segment to (token_start, token_end) in the full tokenisation."""
     enc     = tokenizer(text, add_special_tokens=False, return_offsets_mapping=True)
     offsets = enc["offset_mapping"]
+    max_char = offsets[-1][1] if offsets else 0
 
     spans = []
     pos   = 0
@@ -62,8 +122,17 @@ def segment_token_spans(text: str, segments: List[str],
         if idx < 0:
             raise ValueError(f"Segment not found in text: {seg!r}")
         cs, ce = idx, idx + len(seg) - 1
-        ts = next(i for i, (s, e) in enumerate(offsets) if e > cs)
-        te = max(i for i, (s, e) in enumerate(offsets) if s <= ce)
+        if cs >= max_char:
+            # Segment is beyond the tokeniser's truncation boundary — assign
+            # it the last available token span so weighting still works.
+            spans.append((len(offsets) - 1, len(offsets) - 1))
+            pos = idx + len(seg)
+            continue
+        ce = min(ce, max_char - 1)
+        ts_candidates = [i for i, (s, e) in enumerate(offsets) if e > cs]
+        ts = ts_candidates[0] if ts_candidates else len(offsets) - 1
+        te_candidates = [i for i, (s, e) in enumerate(offsets) if s <= ce]
+        te = te_candidates[-1] if te_candidates else ts
         spans.append((ts, te))
         pos = idx + len(seg)
     return spans
@@ -71,19 +140,20 @@ def segment_token_spans(text: str, segments: List[str],
 
 def mars_confidence(question: str, response: str,
                     token_probs: List[float],
-                    tokenizer, embedder) -> float:
+                    tokenizer, embedder,
+                    agent: str = None) -> float:
     """Compute MARS confidence for one (question, response) pair."""
-    # Guard against NaN/None from pandas or non-str numpy types
-    question = str(question) if question is not None else ""
-    response = str(response) if response is not None else ""
+    question = _safe_str(question)
+    response = _safe_str(response)
 
-    segments = split_into_segments(response)
+    segments = split_into_segments(response, agent=agent)
     if not segments:
-        return float(np.mean(np.log(np.clip(token_probs, 1e-10, 1.0))))
+        probs = np.clip(token_probs, 1e-10, 1.0)
+        return float(np.exp(np.mean(np.log(probs)))) if len(probs) else 0.0
 
-    masked   = [str(m) for m in make_masked_texts(segments)]
-    base_emb = embedder.encode(question + "\n" + response, convert_to_numpy=True)
-    mask_emb = embedder.encode(masked, convert_to_numpy=True)
+    masked   = [_safe_str(m) for m in make_masked_texts(segments)]
+    base_emb = _embed(embedder, [question + "\n" + response])[0]
+    mask_emb = _embed(embedder, masked)
     sims     = cosine_similarity(mask_emb, base_emb.reshape(1, -1)).reshape(-1)
     weights  = 1.0 - sims
     if weights.sum() == 0:
@@ -105,7 +175,7 @@ def mars_confidence(question: str, response: str,
 # ---------------------------------------------------------------------------
 
 def evaluate(df, all_rewards, threshold, llm_call_limit):
-    all_answers = [ast.literal_eval(df["all_answers"][i]) for i in range(len(df))]
+    all_answers = [ast.literal_eval(df["all_answers"].iloc[i]) for i in range(len(df))]
 
     scores = [
         compute_answer_scores(all_answers[q][:1], [all_rewards[q][0]])
@@ -131,7 +201,7 @@ def evaluate(df, all_rewards, threshold, llm_call_limit):
         max(((k, v) for k, v in s.items() if k is not None), key=lambda x: x[1])[0]
         for s in scores
     ]
-    correct = [is_math_equiv(p, str(df["gold_answer"][i]))
+    correct = [is_math_equiv(p, str(df["gold_answer"].iloc[i]))
                for i, p in enumerate(preds)]
     acc = round(sum(correct) / len(correct) * 100, 2)
     return num_calls / len(df), acc, per_sample_calls, preds
@@ -144,22 +214,30 @@ def main():
                         help="Sentence-transformer model for segment importance")
     parser.add_argument("--tokenizer_name", required=True,
                         help="Path or name of the LLM tokeniser (for span alignment)")
+    parser.add_argument("--agent", default=None,
+                        help="Model key (e.g. Qwen, QwenR1) — controls segmentation strategy")
     parser.add_argument("--thresholds", nargs="+", type=float,
                         default=[0.8, 0.9, 0.95, 0.99, 0.999])
     parser.add_argument("--llm_call_limit_list", nargs="+", type=int, default=[16])
     parser.add_argument("--output_file", default=None)
+    parser.add_argument("--save_conf_csv", default=None,
+                        help="Save per-response (mars_conf, correct) to this path for calibration analysis")
     args = parser.parse_args()
 
     df        = pd.read_csv(args.csv_file)
     embedder  = SentenceTransformer(args.embedder_name)
     tokenizer = AutoTokenizer.from_pretrained(args.tokenizer_name)
 
+    seg_strategy = "thinking-phrases" if args.agent in THINKING_AGENTS else "paragraph (\\n\\n)"
+    print(f"Segmentation strategy: {seg_strategy} (agent={args.agent})")
+
     print("Computing MARS confidence scores…")
     t0          = time.time()
-    raw_probs   = [ast.literal_eval(df["logprobs"][i]) for i in range(len(df))]
-    predictions = [ast.literal_eval(df["all_predictions"][i]) for i in range(len(df))]
+    raw_probs   = [ast.literal_eval(df["logprobs"].iloc[i]) for i in range(len(df))]
+    predictions = [ast.literal_eval(df["all_predictions"].iloc[i]) for i in range(len(df))]
     all_rewards = [
-        [mars_confidence(df["question"].iloc[q], pred, probs, tokenizer, embedder)
+        [mars_confidence(df["question"].iloc[q], pred, probs, tokenizer, embedder,
+                         agent=args.agent)
          for pred, probs in zip(predictions[q], raw_probs[q])]
         for q in range(len(df))
     ]
@@ -169,6 +247,19 @@ def main():
     print(f"Confidence: MARS")
     print(f"Confidence computation: {t_conf:.4f}s total | "
           f"{t_conf_per*1000:.4f}ms per response")
+
+    if args.save_conf_csv:
+        all_answers = [ast.literal_eval(df["all_answers"].iloc[i]) for i in range(len(df))]
+        rows = []
+        for q in range(len(df)):
+            gold = str(df["gold_answer"].iloc[q])
+            for conf, ans in zip(all_rewards[q], all_answers[q]):
+                rows.append({
+                    "mars_conf": conf,
+                    "correct":   int(is_math_equiv(str(ans), gold)),
+                })
+        pd.DataFrame(rows).to_csv(args.save_conf_csv, index=False)
+        print(f"MARS confidences saved → {args.save_conf_csv}")
 
     print(f"{'limit':>6}  {'gamma':>7}  {'#Calls':>8}  {'Acc (%)':>8}  {'Eval time (s)':>14}")
     print("-" * 52)

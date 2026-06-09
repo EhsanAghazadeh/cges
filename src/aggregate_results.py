@@ -25,6 +25,15 @@ from collections import defaultdict
 import numpy as np
 
 
+def _load_dsc_difficulty_stats(seeds_dir):
+    """Load amortized difficulty ranking cost for DSC (if available)."""
+    path = os.path.join(seeds_dir, "dsc_difficulty_stats.json")
+    if not os.path.exists(path):
+        return None
+    with open(path) as f:
+        return json.load(f)
+
+
 # ---------------------------------------------------------------------------
 # Parsing helpers
 # ---------------------------------------------------------------------------
@@ -87,12 +96,14 @@ def parse_cges(text):
 
 def load_results(task_dir, seeds):
     """Load all per-seed result files for a task."""
-    seeds_dir = os.path.join(task_dir, "seeds")
+    seeds_dir  = os.path.join(task_dir, "seeds")
+    dsc_stats  = _load_dsc_difficulty_stats(seeds_dir)
     methods   = {
         "SC":                   ("sc",                       parse_sc),
         "ESC":                  ("esc",                      parse_esc),
         "ASC_beta":             ("asc_beta",                 parse_asc),
         "ASC_dir":              ("asc_dirichlet",            parse_asc),
+        "DSC":                  ("dsc_full",                 parse_cges),
         "CGES_LNS_arith":       ("cges_lns_arith",           parse_cges),
         "CGES_LNS_geom":        ("cges_lns_geom",            parse_cges),
         "CGES_DeepConf_bot10":  ("cges_deepconf_bottom10",   parse_cges),
@@ -113,7 +124,7 @@ def load_results(task_dir, seeds):
             with open(path) as f:
                 text = f.read()
 
-            if method.startswith("CGES"):
+            if parser is parse_cges:
                 ms, rows = parser(text)
                 t_conf[method] = ms
                 for key, vals in rows.items():
@@ -123,10 +134,10 @@ def load_results(task_dir, seeds):
                 for key, vals in rows.items():
                     collected[method][key].append(vals)
 
-    return collected, t_conf
+    return collected, t_conf, dsc_stats
 
 
-def build_rows(task, t_llm_s, collected, t_conf, budget_filter=None):
+def build_rows(task, t_llm_s, collected, t_conf, budget_filter=None, dsc_stats=None):
     """Return list of result dicts, one per (method, key)."""
     rows = []
     for method, key_data in sorted(collected.items()):
@@ -148,41 +159,54 @@ def build_rows(task, t_llm_s, collected, t_conf, budget_filter=None):
             std_acc    = acc_arr.std()
             wall_ms    = mean_calls * (t_llm_s * 1000 + tc_ms)
 
+            # DSC: add amortized difficulty-ranking overhead
+            diff_calls_per_q = 0.0
+            diff_ms_per_q    = 0.0
+            if method == "DSC" and dsc_stats is not None:
+                diff_calls_per_q = dsc_stats["amortized_calls_per_q"]
+                diff_ms_per_q    = dsc_stats["amortized_ms_per_q"]
+                wall_ms         += diff_ms_per_q
+
             limit = key if not isinstance(key, tuple) else key[0]
             gamma = None if not isinstance(key, tuple) else key[1]
 
             rows.append({
-                "task":       task,
-                "method":     method,
-                "limit":      limit,
-                "gamma":      gamma,
-                "mean_calls": round(mean_calls, 4),
-                "std_calls":  round(std_calls,  4),
-                "mean_acc":   round(mean_acc,   4),
-                "std_acc":    round(std_acc,    4),
-                "t_conf_ms":  round(tc_ms,      4),
-                "wall_ms_q":  round(wall_ms,    2),
-                "n_seeds":    len(seed_vals),
+                "task":               task,
+                "method":             method,
+                "limit":              limit,
+                "gamma":              gamma,
+                "mean_calls":         round(mean_calls,        4),
+                "std_calls":          round(std_calls,         4),
+                "mean_acc":           round(mean_acc,          4),
+                "std_acc":            round(std_acc,           4),
+                "t_conf_ms":          round(tc_ms,             4),
+                "diff_rank_calls_q":  round(diff_calls_per_q,  4),
+                "diff_rank_ms_q":     round(diff_ms_per_q,     2),
+                "wall_ms_q":          round(wall_ms,           2),
+                "n_seeds":            len(seed_vals),
             })
     return rows
 
 
-def print_table(task, t_llm_s, collected, t_conf, budget_filter=None):
-    print(f"\n{'='*80}")
+def print_table(task, t_llm_s, collected, t_conf, budget_filter=None, dsc_stats=None):
+    print(f"\n{'='*90}")
     print(f"Task: {task}   |   T_llm = {t_llm_s*1000:.2f} ms/call")
-    print(f"{'='*80}")
+    print(f"{'='*90}")
     print(f"{'Method':<22} {'Key':<12} {'#Calls':>8} {'Acc(%)':>8} "
-          f"{'T_conf(ms)':>11} {'WallClk(ms/q)':>14}")
-    print(f"{'-'*80}")
+          f"{'T_conf(ms)':>11} {'DiffRank(s/q)':>14} {'WallClk(s/q)':>13}")
+    print(f"{'-'*90}")
 
-    for row in build_rows(task, t_llm_s, collected, t_conf, budget_filter):
+    for row in build_rows(task, t_llm_s, collected, t_conf, budget_filter, dsc_stats):
         key_str = (str(row["limit"]) if row["gamma"] is None
                    else f"B={row['limit']} γ={row['gamma']:.3f}")
+        diff_s = row["diff_rank_ms_q"] / 1000
+        wall_s = row["wall_ms_q"] / 1000
         print(f"{row['method']:<22} {key_str:<12} "
               f"{row['mean_calls']:>6.2f}±{row['std_calls']:.2f}  "
               f"{row['mean_acc']:>6.2f}±{row['std_acc']:.2f}  "
               f"{row['t_conf_ms']:>11.2f}  "
-              f"{row['wall_ms_q']:>14.1f}")
+              f"{diff_s:>14.2f}  "
+              f"{wall_s:>13.2f}")
 
     print()
 
@@ -216,20 +240,26 @@ def main():
         print(f"Loaded timing: T_llm = {t_llm_s*1000:.2f} ms/call  "
               f"(agent={timing['agent']}, n_sampling={timing['n_sampling']})")
 
-    collected, t_conf = load_results(task_dir, args.seeds)
+    collected, t_conf, dsc_stats = load_results(task_dir, args.seeds)
 
     if not collected:
         print(f"No results found in {task_dir}/seeds/. "
               f"Run: sbatch --array=0-9 scripts/phase2_evaluate.sh {args.task} {args.agent}")
         return
 
+    if dsc_stats:
+        print(f"DSC difficulty overhead: {dsc_stats['amortized_calls_per_q']:.3f} calls/q, "
+              f"{dsc_stats['amortized_ms_per_q']:.1f} ms/q  "
+              f"(R={dsc_stats['rounds']}, B={dsc_stats['batch_size']}, "
+              f"N={dsc_stats['n_questions']})")
+
     print_table(args.task, t_llm_s, collected, t_conf,
-                budget_filter=args.budget)
+                budget_filter=args.budget, dsc_stats=dsc_stats)
 
     if args.out_csv:
         import csv
         rows = build_rows(args.task, t_llm_s, collected, t_conf,
-                          budget_filter=args.budget)
+                          budget_filter=args.budget, dsc_stats=dsc_stats)
         with open(args.out_csv, "w", newline="") as f:
             writer = csv.DictWriter(f, fieldnames=rows[0].keys())
             writer.writeheader()

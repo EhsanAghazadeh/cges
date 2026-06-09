@@ -65,7 +65,14 @@ python src/esc_baseline.py "$SUB_CSV" \
     --window_size 4 8 \
     | tee "${SUB_DIR}/seed${SEED}_esc.txt"
 
-# ── Step 4: ASC baseline (beta + dirichlet) ──────────────────────────────────
+# ── Step 4a: DSC baseline (frequency-threshold adaptive stopping) ─────────────
+echo "--- DSC ---"
+python src/dsc_baseline.py "$SUB_CSV" \
+    --thresholds $THRESHOLDS \
+    --llm_call_limit_list 4 8 16 \
+    | tee "${SUB_DIR}/seed${SEED}_dsc.txt"
+
+# ── Step 4b: ASC baseline (beta + dirichlet) ─────────────────────────────────
 echo "--- ASC beta ---"
 python src/asc_baseline.py "$SUB_CSV" \
     --method beta --conf_thresh 0.95 \
@@ -115,8 +122,9 @@ python src/cges_lns.py "$SUB_CSV" \
 # ── Step 6: CGES MARS ────────────────────────────────────────────────────────
 # Tokenizer path is inferred automatically from AGENT.
 case "$AGENT" in
-    QwenR1)    TOKENIZER_PATH="/datasets/ai/deepseek/hub/models--deepseek-ai--DeepSeek-R1-Distill-Qwen-7B/snapshots/6602cadec947dbb53e64f3d8d6425320b2197247/" ;;
-    LlamaR1)   TOKENIZER_PATH="/datasets/ai/deepseek/hub/models--deepseek-ai--DeepSeek-R1-Distill-Llama-8B/snapshots/74fbf131a939963dd1e244389bb61ad0d0440a4d/" ;;
+    QwenR1)      TOKENIZER_PATH="/datasets/ai/deepseek/hub/models--deepseek-ai--DeepSeek-R1-Distill-Qwen-7B/snapshots/6602cadec947dbb53e64f3d8d6425320b2197247/" ;;
+    QwenR1-14B)  TOKENIZER_PATH="/datasets/ai/deepseek/hub/models--deepseek-ai--DeepSeek-R1-Distill-Qwen-14B/snapshots/5ee96d8a09692e87087a6e0496d87124a1cdc3fe/" ;;
+    LlamaR1)     TOKENIZER_PATH="/datasets/ai/deepseek/hub/models--deepseek-ai--DeepSeek-R1-Distill-Llama-8B/snapshots/74fbf131a939963dd1e244389bb61ad0d0440a4d/" ;;
     Qwen3.5)   TOKENIZER_PATH="/datasets/ai/qwen3/hub/models--Qwen--Qwen3.5-9B/snapshots/c202236235762e1c871ad0ccb60c8ee5ba337b9a/" ;;
     OSS20B)    TOKENIZER_PATH="/datasets/ai/gpt/hub/models--openai--gpt-oss-20b/snapshots/2e8f8052ee2aeee907f76e08c08b9fdde8677ca8/" ;;
     Llama)     TOKENIZER_PATH="/datasets/ai/llama3/hub/models--meta-llama--Llama-3.1-8B-Instruct/snapshots/0e9e39f249a16976918f6564b8830bc894c89659/" ;;
@@ -126,6 +134,7 @@ esac
 
 echo "--- CGES MARS ---"
 python src/cges_mars.py "$SUB_CSV" \
+    --agent          "$AGENT"       \
     --tokenizer_name "$TOKENIZER_PATH" \
     --thresholds $THRESHOLDS \
     --llm_call_limit_list 4 8 16 \

@@ -11,7 +11,7 @@
 #SBATCH --ntasks-per-node=1
 #SBATCH --gres=gpu:a100:4
 #SBATCH --cpus-per-task=16
-#SBATCH --mem=200GB
+#SBATCH --mem=10GB
 #SBATCH --time=08:00:00
 
 module load cuda/11.8

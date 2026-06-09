@@ -69,7 +69,7 @@ CONF_METHODS = {
     "DeepConf-Tail": tail_conf,
 }
 
-COLORS = ["#e41a1c", "#377eb8", "#4daf4a", "#984ea3"]
+COLORS = ["#e41a1c", "#377eb8", "#4daf4a", "#984ea3", "#ff7f00"]
 
 
 # ---------------------------------------------------------------------------
@@ -103,27 +103,27 @@ def main():
     parser.add_argument("--pool_csv", required=True)
     parser.add_argument("--out_dir",  default="figures")
     parser.add_argument("--n_bins",   type=int, default=10)
+    parser.add_argument("--mars_conf_csv", default=None,
+                        help="CSV with mars_conf and correct columns (from cges_mars.py --save_conf_csv)")
     args = parser.parse_args()
 
     os.makedirs(args.out_dir, exist_ok=True)
 
     print(f"Loading {args.pool_csv} …")
-    df = pd.read_csv(args.pool_csv)
-    print(f"  {len(df)} questions")
 
-    # Per-response correctness: does this response's answer match gold?
-    raw_probs    = [ast.literal_eval(df["logprobs"].iloc[i])       for i in range(len(df))]
-    all_answers  = [ast.literal_eval(df["all_answers"].iloc[i])    for i in range(len(df))]
-    golds        = list(df["gold_answer"])
-
-    per_resp_correct = []   # flat list of booleans
+    per_resp_correct = []
     per_resp_conf    = {m: [] for m in CONF_METHODS}
+    n_questions      = 0
 
+    # Stream with chunksize=1 to avoid OOM on large tasks.
+    # Pool CSVs for reasoning models (QwenR1) have ~30k-float logprob lists
+    # per response; loading all at once requires many GB of RAM.
     print("Computing per-response correctness and confidence scores …")
-    for q in range(len(df)):
-        gold    = str(golds[q])
-        answers = all_answers[q]
-        probs_q = raw_probs[q]
+    for chunk in pd.read_csv(args.pool_csv, chunksize=1):
+        row     = chunk.iloc[0]
+        gold    = str(row["gold_answer"])
+        answers = ast.literal_eval(row["all_answers"])
+        probs_q = ast.literal_eval(row["logprobs"])
 
         for ans, probs in zip(answers, probs_q):
             correct = is_math_equiv(str(ans), gold)
@@ -131,27 +131,45 @@ def main():
             for name, fn in CONF_METHODS.items():
                 per_resp_conf[name].append(fn(probs))
 
+        n_questions += 1
+        if n_questions % 100 == 0:
+            print(f"  {n_questions} questions processed …")
+
+    print(f"  {n_questions} questions total")
+
     correct_arr = np.array(per_resp_correct, dtype=float)
     total = len(correct_arr)
     print(f"  Total responses: {total} | overall correctness: {correct_arr.mean()*100:.1f}%")
 
+    # Build unified list of (name, conf_array, correct_array) to plot
+    all_methods = [
+        (name, np.array(per_resp_conf[name]), correct_arr)
+        for name in CONF_METHODS
+    ]
+    if args.mars_conf_csv:
+        df_mars = pd.read_csv(args.mars_conf_csv)
+        mars_conf_arr    = np.array(df_mars["mars_conf"], dtype=float)
+        mars_correct_arr = np.array(df_mars["correct"],   dtype=float)
+        all_methods.append(("CGES-MARS", mars_conf_arr, mars_correct_arr))
+        print(f"  MARS: loaded {len(mars_conf_arr)} responses from {args.mars_conf_csv} "
+              f"| correctness: {mars_correct_arr.mean()*100:.1f}%")
+
     # ── Reliability diagram ─────────────────────────────────────────────────
-    fig, axes = plt.subplots(1, len(CONF_METHODS), figsize=(4 * len(CONF_METHODS), 4),
-                             sharey=True)
+    n_panels = len(all_methods)
+    fig, axes = plt.subplots(1, n_panels, figsize=(4 * n_panels, 4), sharey=True)
+    if n_panels == 1:
+        axes = [axes]
 
     summary_rows = []
-    for ax, (color, (name, fn)) in zip(axes, zip(COLORS, CONF_METHODS.items())):
-        confs = np.array(per_resp_conf[name])
-        centers, accs, weights = calibration_curve(confs, correct_arr, args.n_bins)
+    for ax, color, (name, confs, corrects) in zip(axes, COLORS, all_methods):
+        centers, accs, weights = calibration_curve(confs, corrects, args.n_bins)
 
         ece_val    = ece(centers, accs, weights)
-        brier_val  = brier_score(confs, correct_arr)
+        brier_val  = brier_score(confs, corrects)
         mean_conf  = confs.mean()
-        mean_acc   = correct_arr.mean()
+        mean_acc   = corrects.mean()
 
-        # Perfect calibration line
         ax.plot([0, 1], [0, 1], "k--", linewidth=1, alpha=0.5, label="Perfect")
-        # Bars for each bin
         ax.bar(centers, accs, width=0.9 / args.n_bins, color=color, alpha=0.6,
                edgecolor="white", label=name)
         ax.set_title(f"{name}\nECE={ece_val:.3f} | Brier={brier_val:.3f}", fontsize=10)

@@ -49,6 +49,7 @@ METHOD_LABELS = {
     "ESC_w8":               r"ESC ($w$=8)",
     "ASC_beta":             r"ASC-$\beta$",
     "ASC_dir":              r"ASC-Dir",
+    "DSC":                  r"DSC",
     "CGES_LNS_arith":       r"CGES-LNS (arith)",
     "CGES_LNS_geom":        r"CGES-LNS (geom)",
     "CGES_DeepConf_bot10":  r"CGES-DeepConf (B10)",
@@ -57,7 +58,7 @@ METHOD_LABELS = {
     "CGES_RM":              r"CGES-RM",
 }
 
-BASELINE_METHODS = ["SC", "ESC_w4", "ESC_w8", "ASC_beta", "ASC_dir"]
+BASELINE_METHODS = ["SC", "ESC_w4", "ESC_w8", "ASC_beta", "ASC_dir", "DSC"]
 CGES_METHODS     = ["CGES_LNS_arith", "CGES_LNS_geom",
                     "CGES_DeepConf_bot10", "CGES_DeepConf_tail",
                     "CGES_MARS", "CGES_RM"]
@@ -105,6 +106,20 @@ def get_baseline_row(df, task, method, budget):
     elif method == "ESC_w8":
         rows = df[(df["task"] == task) & (df["method"] == "ESC") &
                   (df["limit"] == 8)]
+    elif method == "DSC":
+        # DSC sweeps gamma like CGES — pick the efficient gamma (fewest calls
+        # while matching SC accuracy within EPSILON pp)
+        sc_mean, _ = sc_acc(df, task, budget)
+        eff, _ = get_cges_efficient(df, task, "DSC", budget, sc_mean or 0)
+        if eff is None:
+            return None
+        return {
+            "mean_acc":   float(eff["mean_acc"]),
+            "std_acc":    float(eff["std_acc"]),
+            "mean_calls": float(eff["mean_calls"]),
+            "std_calls":  float(eff["std_calls"]),
+            "wall_ms":    float(eff["wall_ms_q"]),
+        }
     else:
         rows = df[(df["task"] == task) & (df["method"] == method) &
                   (df["limit"] == budget)]
@@ -141,46 +156,66 @@ def get_cges_efficient(df, task, method, budget, sc_mean):
 # Table 1 + 2: Main results and wall-clock at fixed budget
 # ---------------------------------------------------------------------------
 
+def _tex(s):
+    """Escape LaTeX special characters in a plain string (e.g. task names)."""
+    return s.replace("_", r"\_")
+
+
+def _latex_colored(val, is_positive_good, fmt=".1f"):
+    """Return a LaTeX-colored diff value: green if improvement, red otherwise.
+    Requires \\usepackage[dvipsnames]{xcolor} in the LaTeX preamble.
+    """
+    prefix = "+" if val >= 0 else ""
+    s = f"{prefix}{val:{fmt}}"
+    if abs(val) < 0.005:
+        return f"${s}$"
+    good  = (val > 0) == is_positive_good
+    color = "ForestGreen" if good else "BrickRed"
+    return f"\\textcolor{{{color}}}{{${s}$}}"
+
+
 def make_table1_and_2(df, tasks, budget, gamma_fixed, out_dir):
     """
     Table 1: Acc (mean±std) and #Calls (mean±std) for each method × task.
-    Table 2: Wall-clock (ms/question) for each method × task.
-    Both at the specified budget.  CGES rows use the efficient γ unless
-    --gamma_fixed is set, in which case that exact γ is used for all.
+    Features:
+      - Bold best Acc and best (fewest) Calls per task column
+      - Underline second-best Acc and second-best Calls per task column
+      - \cmidrule (thin hatch) between every method row
+      - \midrule (thick line) between baselines and CGES variants
+      - Vertical | separators between task column groups
+      - DSC avg calls footnote (†) for difficulty ranking overhead
+      - Avg column: average Acc and Calls over all tasks
     """
     all_methods = BASELINE_METHODS + CGES_METHODS
 
-    # ── Collect cell data ────────────────────────────────────────────────────
-    # data[method][task] = {"acc": "X.X±Y.Y", "calls": "X.X±Y.Y", "wall": X.X,
-    #                        "gamma": g or None}
-    data = defaultdict(dict)
+    # ── Collect cell data ─────────────────────────────────────────────────────
+    data    = defaultdict(dict)
+    sc_vals = {}
 
     for task in tasks:
         sc_mean, sc_std = sc_acc(df, task, budget)
         if sc_mean is None:
             continue
+        sc_vals[task] = {"mean_acc": sc_mean, "mean_calls": float(budget)}
 
         for method in BASELINE_METHODS:
             r = get_baseline_row(df, task, method, budget)
             if r is None:
                 continue
             data[method][task] = {
-                "acc":   f"{r['mean_acc']:.1f}$_{{\\pm{r['std_acc']:.1f}}}$",
-                "calls": f"{r['mean_calls']:.2f}$_{{\\pm{r['std_calls']:.2f}}}$",
-                "wall":  r["wall_ms"],
-                "gamma": None,
+                "wall": r["wall_ms"], "gamma": None,
+                "mean_acc": r["mean_acc"], "std_acc": r["std_acc"],
+                "mean_calls": r["mean_calls"], "std_calls": r["std_calls"],
             }
 
-        # SC row
         rows_sc = df[(df["task"] == task) & (df["method"] == "SC") &
                      (df["limit"] == budget)]
         if not rows_sc.empty:
             r = rows_sc.iloc[0]
             data["SC"][task] = {
-                "acc":   f"{r['mean_acc']:.1f}$_{{\\pm{r['std_acc']:.1f}}}$",
-                "calls": f"{budget:.0f}",
-                "wall":  float(r["wall_ms_q"]),
-                "gamma": None,
+                "wall": float(r["wall_ms_q"]), "gamma": None,
+                "mean_acc": float(r["mean_acc"]), "std_acc": float(r["std_acc"]),
+                "mean_calls": float(budget), "std_calls": 0.0,
             }
 
         for method in CGES_METHODS:
@@ -192,78 +227,211 @@ def make_table1_and_2(df, tasks, budget, gamma_fixed, out_dir):
                     continue
                 r = rows.iloc[0]
                 data[method][task] = {
-                    "acc":   f"{r['mean_acc']:.1f}$_{{\\pm{r['std_acc']:.1f}}}$",
-                    "calls": f"{r['mean_calls']:.2f}$_{{\\pm{r['std_calls']:.2f}}}$",
-                    "wall":  float(r["wall_ms_q"]),
-                    "gamma": gamma_fixed,
+                    "wall": float(r["wall_ms_q"]), "gamma": gamma_fixed,
+                    "mean_acc": float(r["mean_acc"]), "std_acc": float(r["std_acc"]),
+                    "mean_calls": float(r["mean_calls"]), "std_calls": float(r["std_calls"]),
                 }
             else:
                 eff_row, _ = get_cges_efficient(df, task, method, budget, sc_mean)
                 if eff_row is None:
                     continue
                 data[method][task] = {
-                    "acc":   f"{eff_row['mean_acc']:.1f}$_{{\\pm{eff_row['std_acc']:.1f}}}$",
-                    "calls": f"{eff_row['mean_calls']:.2f}$_{{\\pm{eff_row['std_calls']:.2f}}}$",
-                    "wall":  float(eff_row["wall_ms_q"]),
-                    "gamma": float(eff_row["gamma"]),
+                    "wall": float(eff_row["wall_ms_q"]), "gamma": float(eff_row["gamma"]),
+                    "mean_acc": float(eff_row["mean_acc"]), "std_acc": float(eff_row["std_acc"]),
+                    "mean_calls": float(eff_row["mean_calls"]), "std_calls": float(eff_row["std_calls"]),
                 }
 
-    # ── Build LaTeX: Table 1 (Acc + Calls) ──────────────────────────────────
-    task_header = " & ".join([f"\\multicolumn{{2}}{{c}}{{{t}}}" for t in tasks])
-    col_sub     = " & ".join(["Acc (\\%) & \\#Calls"] * len(tasks))
-    col_spec    = "l" + "cc" * len(tasks)
+    # ── Best / second-best per task (for bold / underline) ───────────────────
+    def _rank_per_task(key, higher_better=True):
+        """For each task return sorted list of (method, value) best-first."""
+        rank = {}
+        for task in tasks:
+            vals = [(m, data[m][task][key])
+                    for m in all_methods if task in data[m]]
+            vals.sort(key=lambda x: x[1], reverse=higher_better)
+            rank[task] = {m: i for i, (m, _) in enumerate(vals)}
+        return rank
+
+    acc_rank   = _rank_per_task("mean_acc",   higher_better=True)
+    calls_rank = _rank_per_task("mean_calls",  higher_better=False)  # fewer = better
+
+    def _wrap(value_str, rank):
+        """Bold rank-0, underline rank-1."""
+        if rank == 0:
+            return r"\textbf{" + value_str + "}"
+        if rank == 1:
+            return r"\underline{" + value_str + "}"
+        return value_str
+
+    # ── Avg helper ────────────────────────────────────────────────────────────
+    def _avg_and_delta(method):
+        accs, calls, daccs, dcalls = [], [], [], []
+        for task in tasks:
+            d  = data[method].get(task)
+            sc = sc_vals.get(task)
+            if d is None or sc is None:
+                continue
+            accs.append(d["mean_acc"])
+            calls.append(d["mean_calls"])
+            daccs.append(d["mean_acc"]   - sc["mean_acc"])
+            dcalls.append(d["mean_calls"] - sc["mean_calls"])
+        if not accs:
+            return None, None, None, None
+        return np.mean(accs), np.mean(calls), np.mean(daccs), np.mean(dcalls)
+
+    # ── Best / second-best for Avg column ────────────────────────────────────
+    avg_acc_vals   = {}
+    avg_calls_vals = {}
+    for method in all_methods:
+        aa, ac, _, _ = _avg_and_delta(method)
+        if aa is not None:
+            avg_acc_vals[method]   = aa
+            avg_calls_vals[method] = ac
+
+    avg_acc_sorted   = sorted(avg_acc_vals.items(),   key=lambda x: -x[1])
+    avg_calls_sorted = sorted(avg_calls_vals.items(), key=lambda x:  x[1])
+    avg_acc_rank   = {m: i for i, (m, _) in enumerate(avg_acc_sorted)}
+    avg_calls_rank = {m: i for i, (m, _) in enumerate(avg_calls_sorted)}
+
+    # ── Column spec: vertical bars between task groups ────────────────────────
+    # l | cc | cc | cc | cc | cc | cc  (tasks + Avg)
+    all_col_labels = tasks + ["Avg"]
+    n_task_groups  = len(all_col_labels)
+    col_spec = "l" + ("|cc" * n_task_groups)
+    n_data_cols = 1 + 2 * n_task_groups
+
+    # cmidrule spans for each task group (for header separator)
+    task_cmidrules = []
+    for k in range(n_task_groups):
+        start = 2 + 2 * k
+        end   = start + 1
+        task_cmidrules.append(f"\\cmidrule(lr){{{start}-{end}}}")
+
+    task_header = " & ".join(
+        [f"\\multicolumn{{2}}{{c|}}{{{_tex(t)}}}" for t in tasks] +
+        [f"\\multicolumn{{2}}{{c}}{{\\textbf{{Avg}}}}"])
+    col_sub = " & ".join(["Acc (\\%) & \\#Calls"] * n_task_groups)
 
     lines = [
+        r"% Requires \usepackage[dvipsnames]{xcolor}, \usepackage{booktabs}, \usepackage{arydshln} in preamble",
         r"\begin{table*}[t]",
         r"\centering",
-        r"\small",
+        r"\scriptsize",
+        r"\setlength{\tabcolsep}{3pt}",
         f"\\caption{{Main results at budget $B={budget}$. "
-        r"CGES rows use the efficient $\gamma$ (smallest $\gamma$ matching SC±"
-        f"{EPSILON}\\,pp). Mean$\\pm$std across 10 seeds.}}",
-        r"\label{tab:main_results}",
+        r"CGES rows use the efficient $\gamma$ (smallest $\gamma$ matching SC$\pm$"
+        f"{EPSILON}\\,pp). Mean$\\pm$std across 10 seeds. "
+        r"$\Delta$ rows show difference vs.\ SC "
+        r"(\textcolor{ForestGreen}{green}=improvement, \textcolor{BrickRed}{red}=regression). "
+        r"Last column: avg over tasks. Bold = best, underline = second-best per column.}}",
+        f"\\label{{tab:main_results_B{budget}}}",
+        r"\resizebox{\linewidth}{!}{%",
         f"\\begin{{tabular}}{{{col_spec}}}",
         r"\toprule",
         f"Method & {task_header} \\\\",
-        r"\cmidrule(lr){2-" + str(1 + 2 * len(tasks)) + "}",
+        " ".join(task_cmidrules),
         f"& {col_sub} \\\\",
         r"\midrule",
     ]
 
     for i, method in enumerate(all_methods):
         label = METHOD_LABELS.get(method, method)
+
+        # Thick separator between baselines and CGES
         if i == len(BASELINE_METHODS):
             lines.append(r"\midrule")
+
+        # Build cells for each task
         cells = []
         for task in tasks:
             d = data[method].get(task)
             if d is None:
                 cells += ["--", "--"]
             else:
-                gamma_note = (f" ($\\gamma$={d['gamma']:.2f})"
-                              if d["gamma"] is not None and gamma_fixed is None
-                              else "")
-                cells += [d["acc"], d["calls"] + gamma_note]
+                acc_str   = f"{d['mean_acc']:.1f}$_{{\\pm{d['std_acc']:.1f}}}$"
+                calls_str = f"{d['mean_calls']:.2f}$_{{\\pm{d['std_calls']:.2f}}}$"
+                acc_str   = _wrap(acc_str,   acc_rank.get(task, {}).get(method, 99))
+                calls_str = _wrap(calls_str, calls_rank.get(task, {}).get(method, 99))
+                cells += [acc_str, calls_str]
+
+        # Avg column
+        avg_acc, avg_calls, _, _ = _avg_and_delta(method)
+        if avg_acc is None:
+            avg_acc_str   = "--"
+            avg_calls_str = "--"
+        else:
+            avg_acc_str   = _wrap(f"{avg_acc:.1f}",  avg_acc_rank.get(method, 99))
+            dagger = r"$^{\dagger}$" if method == "DSC" else ""
+            avg_calls_str = _wrap(f"{avg_calls:.2f}", avg_calls_rank.get(method, 99)) + dagger
+        cells += [avg_acc_str, avg_calls_str]
+
         lines.append(f"{label} & {' & '.join(cells)} \\\\")
 
-    lines += [r"\bottomrule", r"\end{tabular}", r"\end{table*}"]
+        # Δ-vs-SC sub-row (SC is the reference — no delta)
+        if method == "SC":
+            continue
+
+        diff_cells = []
+        per_task_da, per_task_dc = [], []
+        for task in tasks:
+            d  = data[method].get(task)
+            sc = sc_vals.get(task)
+            if d is None or sc is None:
+                diff_cells += ["--", "--"]
+            else:
+                # Round to displayed precision first so displayed number + Δ = SC exactly
+                da = round(d["mean_acc"],   1) - round(sc["mean_acc"],   1)
+                dc = round(d["mean_calls"], 2) - round(sc["mean_calls"], 2)
+                per_task_da.append(da)
+                per_task_dc.append(dc)
+                diff_cells += [
+                    _latex_colored(da, is_positive_good=True),
+                    _latex_colored(dc, is_positive_good=False),
+                ]
+        if per_task_da:
+            diff_cells += [
+                _latex_colored(np.mean(per_task_da), is_positive_good=True),
+                _latex_colored(np.mean(per_task_dc), is_positive_good=False),
+            ]
+        else:
+            diff_cells += ["--", "--"]
+        lines.append(r"\quad\small$\Delta$ & " + " & ".join(diff_cells) + r" \\")
+
+        pass  # no thin rules between methods
+
+    dagger_note = (
+        r"\multicolumn{" + str(n_data_cols) + r"}{l}{"
+        r"\footnotesize $^{\dagger}$DSC requires an additional LLM-based difficulty "
+        r"ranking step using the same inference model "
+        r"(${\approx}0.6$ amortized calls/question; each call ranks $B{=}5$ "
+        r"questions jointly), excluded from \#Calls but included in wall-clock time.} \\"
+    )
+    lines += [r"\bottomrule", dagger_note, r"\end{tabular}", r"}% end resizebox", r"\end{table*}"]
 
     t1_path = os.path.join(out_dir, f"table1_main_B{budget}.tex")
     with open(t1_path, "w") as f:
         f.write("\n".join(lines))
     print(f"Saved → {t1_path}")
 
-    # ── Build LaTeX: Table 2 (Wall-clock) ───────────────────────────────────
-    col_spec2 = "l" + "r" * len(tasks)
+    # ── Build LaTeX: Table 2 (Wall-clock, single-column for EMNLP) ──────────
+    # Abbreviated task names to fit one column
+    task_abbr = {
+        "AIME24": "A24", "GPQA": "GPQA", "MATH500": "M500",
+        "GSM8K": "GSM", "MMLU_Pro": "MMLUP",
+    }
+    abbr_labels = [task_abbr.get(t, t[:5]) for t in tasks] + ["Avg"]
+    col_spec2 = "l" + "r" * len(abbr_labels)
     lines2 = [
         r"\begin{table}[t]",
         r"\centering",
-        r"\small",
-        f"\\caption{{Effective wall-clock time per question (ms) at $B={budget}$. "
-        r"Wall-clock = avg\_calls $\times$ ($T_{\rm LLM}$ + $T_{\rm conf}$).}}",
+        r"\scriptsize",
+        r"\setlength{\tabcolsep}{3pt}",
+        f"\\caption{{Wall-clock time per question (s) at $B={budget}$. "
+        r"Wall $=$ avg\_calls $\times$ ($T_{\rm LLM}$ + $T_{\rm conf}$).}}",
         r"\label{tab:wallclock}",
         f"\\begin{{tabular}}{{{col_spec2}}}",
         r"\toprule",
-        f"Method & {' & '.join(tasks)} \\\\",
+        f"Method & {' & '.join(abbr_labels)} \\\\",
         r"\midrule",
     ]
 
@@ -272,9 +440,16 @@ def make_table1_and_2(df, tasks, budget, gamma_fixed, out_dir):
         if i == len(BASELINE_METHODS):
             lines2.append(r"\midrule")
         cells = []
+        walls = []
         for task in tasks:
             d = data[method].get(task)
-            cells.append(f"{d['wall']:.0f}" if d else "--")
+            if d:
+                wall_s = d["wall"] / 1000.0
+                cells.append(f"{wall_s:.2f}")
+                walls.append(wall_s)
+            else:
+                cells.append("--")
+        cells.append(f"{np.mean(walls):.2f}" if walls else "--")
         lines2.append(f"{label} & {' & '.join(cells)} \\\\")
 
     lines2 += [r"\bottomrule", r"\end{tabular}", r"\end{table}"]
@@ -285,8 +460,9 @@ def make_table1_and_2(df, tasks, budget, gamma_fixed, out_dir):
     print(f"Saved → {t2_path}")
 
     # ── Plain-text preview ───────────────────────────────────────────────────
+    col_w = 22
     print(f"\n=== Table 1 preview (B={budget}) ===")
-    hdr = f"{'Method':<25}" + "".join(f"  {t:<22}" for t in tasks)
+    hdr = f"{'Method':<25}" + "".join(f"  {t:<{col_w}}" for t in all_col_labels)
     print(hdr)
     print("-" * len(hdr))
     for method in all_methods:
@@ -295,12 +471,38 @@ def make_table1_and_2(df, tasks, budget, gamma_fixed, out_dir):
         for task in tasks:
             d = data[method].get(task)
             if d is None:
-                row_str += "  " + f"{'--':<10}{'--':<12}"
+                row_str += "  " + f"{'--':<10}{'--':<{col_w-10}}"
             else:
-                acc_plain   = d["acc"].replace("$", "").replace("\\", "")
-                calls_plain = d["calls"].replace("$", "").replace("\\", "")
-                row_str += f"  {acc_plain:<10}{calls_plain:<12}"
+                acc_p   = f"{d['mean_acc']:.1f}±{d['std_acc']:.1f}"
+                calls_p = f"{d['mean_calls']:.2f}±{d['std_calls']:.2f}"
+                row_str += f"  {acc_p:<10}{calls_p:<{col_w-10}}"
+        avg_acc, avg_calls, _, _ = _avg_and_delta(method)
+        row_str += f"  {f'{avg_acc:.1f}':<10}{f'{avg_calls:.2f}':<{col_w-10}}" \
+                   if avg_acc is not None else f"  {'--':<10}{'--':<{col_w-10}}"
         print(row_str)
+
+        # Diff sub-row
+        if method == "SC":
+            continue
+        diff_str = f"  {'Δ vs SC':<23}"
+        daccs, dcalls = [], []
+        for task in tasks:
+            d  = data[method].get(task)
+            sc = sc_vals.get(task)
+            if d is None or sc is None:
+                diff_str += f"  {'--':<10}{'--':<{col_w - 10}}"
+            else:
+                da = d["mean_acc"]   - sc["mean_acc"]
+                dc = d["mean_calls"] - sc["mean_calls"]
+                daccs.append(da); dcalls.append(dc)
+                da_s = f"{'+' if da>=0 else ''}{da:.1f}"
+                dc_s = f"{'+' if dc>=0 else ''}{dc:.2f}"
+                diff_str += f"  {da_s:<10}{dc_s:<{col_w-10}}"
+        if daccs:
+            avg_da_s = f"{'+' if np.mean(daccs)>=0 else ''}{np.mean(daccs):.1f}"
+            avg_dc_s = f"{'+' if np.mean(dcalls)>=0 else ''}{np.mean(dcalls):.2f}"
+            diff_str += f"  {avg_da_s:<10}{avg_dc_s:<{col_w-10}}"
+        print(diff_str)
 
 
 # ---------------------------------------------------------------------------
