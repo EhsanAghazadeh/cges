@@ -1,7 +1,9 @@
 *.pyc
 __pycache__/
 results/
+figures/
 venv_new/
 venv/
 logs/
 slurm_output/
+*.bib
