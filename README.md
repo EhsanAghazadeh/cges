@@ -2,7 +2,7 @@
 
 Code for the paper **"Confidence-Based Approach to Test-Time Compute Scaling"**.
 
-CGES replaces fixed-budget majority-vote Self-Consistency with a Bayesian posterior over candidate answers.  After each LLM call it computes a normalised confidence score for every candidate and stops as soon as the leading candidate crosses a threshold γ, allocating compute adaptively per question.
+CGES replaces fixed-budget Self-Consistency with a Bayesian posterior over candidate answers. After each LLM call it computes a normalised confidence score for every candidate and stops as soon as the leading candidate crosses a threshold γ, allocating compute adaptively per question.
 
 ---
 
@@ -11,23 +11,34 @@ CGES replaces fixed-budget majority-vote Self-Consistency with a Bayesian poster
 ```
 cges/
 ├── src/
-│   ├── utils.py               # Shared: math equivalence, answer extraction, I/O
-│   ├── score.py               # CGES Bayesian scoring kernel (Algorithm 1)
-│   ├── generate_responses.py  # Step 1 — run LLM, save responses + logprobs
-│   ├── sc_baseline.py         # Self-Consistency baseline
-│   ├── esc_baseline.py        # Early-Stopping Self-Consistency baseline
-│   ├── asc_baseline.py        # Adaptive-Consistency baseline (Beta / Dirichlet)
-│   ├── cges_lns.py            # CGES with LNS confidence (our method)
-│   ├── cges_mars.py           # CGES with MARS confidence (our method)
-│   └── cges_rm.py             # CGES with PRM reward-model confidence (upper bound)
+│   ├── score.py                    # CGES Bayesian scoring kernel (Algorithm 1)
+│   ├── utils.py                    # Math equivalence, answer extraction, I/O
+│   ├── generate_responses.py       # Generate responses + logprobs via vLLM
+│   ├── sc_baseline.py              # Self-Consistency baseline
+│   ├── esc_baseline.py             # Early-Stopping SC baseline
+│   ├── asc_baseline.py             # Adaptive SC (Beta / Dirichlet posterior)
+│   ├── dsc_baseline.py             # Difficulty-Adaptive SC (vote-count threshold)
+│   ├── dsc_difficulty_rank.py      # Pre-compute per-question difficulty scores
+│   ├── cges_lns.py                 # CGES with LNS / DeepConf confidence
+│   ├── cges_mars.py                # CGES with MARS confidence
+│   ├── cges_rm.py                  # CGES with PRM reward-model confidence
+│   ├── aggregate_results.py        # Aggregate per-seed results into a table
+│   ├── paper_tables.py             # Generate LaTeX tables
+│   ├── analysis_calibration.py     # Calibration (ECE, reliability diagrams)
+│   ├── analysis_calib_efficacy.py  # ECE / AUC vs efficiency scatter
+│   ├── analysis_pareto.py          # Accuracy–efficiency Pareto plots
+│   ├── analysis_minority_recovery.py # Minority-correct case study analysis
+│   └── analysis_noise_injection.py # Confidence noise injection experiments
 └── scripts/
-    ├── generate_responses.sh
-    ├── sc_baseline.sh
-    ├── esc_baseline.sh
-    ├── asc_baseline.sh
-    ├── cges_lns.sh
-    ├── cges_mars.sh
-    └── cges_rm.sh
+    ├── phase1_generate_parallel.sh # SLURM: generate responses (GPU job array)
+    ├── phase1_merge.sh             # Merge chunk CSVs into one pool CSV
+    ├── phase2_evaluate.sh          # SLURM: evaluate all methods (CPU job array)
+    ├── phase2_rm_pool.sh           # PRM reward computation (GPU)
+    ├── phase2_rm_seeds.sh          # PRM evaluation per seed (CPU)
+    ├── phase2_mars_only.sh         # MARS confidence evaluation
+    ├── phase2_dsc.sh               # DSC baseline evaluation
+    ├── phase2_dsc_difficulty.sh    # DSC with difficulty ranking
+    └── run_calibration.sh          # End-to-end calibration analysis
 ```
 
 ---
@@ -43,28 +54,30 @@ score(a_i) = ∏_{t: R_t ≅ a_i}  C_t
            × ∏_{t: R_t ≇ a_i}  (1 − C_t) / K
 ```
 
-where *K* is the number of distinct equivalence classes and ≅ denotes math equivalence.  Scores are normalised to sum to 1.
+where *K* is the number of distinct equivalence classes (including an OTHER/unseen hypothesis) and ≅ denotes mathematical equivalence. Scores are normalised to sum to 1.
 
 ### CGES (Algorithm 2)
 
 ```
 initialise scores with 1 sample per question
-while budget not exhausted:
+while budget B not exhausted:
     D_rem ← questions where max_i score(a_i) < γ
     if D_rem is empty: break
     query LLM for each question in D_rem
     recompute scores for updated questions
-return argmax prediction per question
+return argmax prediction per question, average #calls
 ```
 
 ### Confidence estimation variants
 
-| Variant | C_t | Script |
+| Variant | Description | Script flag |
 |---|---|---|
-| LNS [Arithmetic mean] | (1/L) Σ p_ℓ | `cges_lns.py --aggregation arith` |
-| LNS [Geometric mean]  | exp((1/L) Σ log p_ℓ) | `cges_lns.py --aggregation geom` |
-| MARS | weighted geometric mean across steps | `cges_mars.py` |
-| RM Confidence | last-step PRM reward (upper bound) | `cges_rm.py` |
+| LNS-Arith | Arithmetic mean of per-token probabilities | `--aggregation arith` |
+| LNS-Geom | Geometric mean of per-token probabilities | `--aggregation geom` |
+| DeepConf-B10 | Mean of lowest 10% token-window groups | `--aggregation bottom10` |
+| DeepConf-Tail | Mean of last 2048 token probabilities | `--aggregation tail` |
+| MARS | Weighted geometric mean across reasoning steps | `cges_mars.py` |
+| RM | PRM last-step reward score | `cges_rm.py` |
 
 ---
 
@@ -77,7 +90,7 @@ pip install vllm transformers sentence-transformers \
             math-verify scipy scikit-learn pandas numpy torch
 ```
 
-> **Cluster note:** `vllm` requires CUDA.  CPU-only evaluation scripts (all except `generate_responses.py` and `cges_mars.py`) can run without a GPU.
+> **Cluster note:** `vllm` requires CUDA. All scripts except `generate_responses.py` and `cges_mars.py` run on CPU.
 
 ---
 
@@ -86,14 +99,10 @@ pip install vllm transformers sentence-transformers \
 Each benchmark is a JSON file with one object per question:
 
 ```json
-{
-  "question":    "...",
-  "gold_answer": "42",               // string; letter (A–J) for MC tasks
-  "is_multiple_choice": false        // optional; inferred from task name if absent
-}
+{"question": "...", "gold_answer": "42"}
 ```
 
-Place files under `data/`:
+For multiple-choice tasks the gold answer is a letter (A–J). Place files under `data/`:
 
 ```
 data/
@@ -106,101 +115,74 @@ data/
 
 ---
 
-## Step-by-step pipeline
+## Pipeline
 
-All scripts are run from the **repo root**.  Each step after Step 1 only needs CPU and runs in minutes.
+Results are stored under `results/<TASK>/<AGENT>/`. The pipeline has two phases.
 
-### Step 1 — Generate responses
+### Phase 1 — Generate responses (GPU)
 
-Run once per *(task, model, seed)*.  Produces a CSV with columns `all_answers`, `all_predictions`, `logprobs`.
+Runs the LLM to produce 100 responses per question, split across parallel SLURM array jobs.
 
 ```bash
-# Edit scripts/generate_responses.sh to set --task, --agent, --seed
-sbatch scripts/generate_responses.sh
+# AIME24 / GPQA: 4 GPU chunks
+sbatch --array=0-3 scripts/phase1_generate_parallel.sh AIME24   QwenR1
+sbatch --array=0-3 scripts/phase1_generate_parallel.sh GPQA     QwenR1
 
-# Or run directly:
-python src/generate_responses.py \
-    --task MATH500 --agent Qwen --gpus 1 --seed 42 --n_sampling 16
+# MATH500 / GSM8K / MMLU_Pro: 8 GPU chunks
+sbatch --array=0-7 scripts/phase1_generate_parallel.sh MATH500  Qwen
+sbatch --array=0-7 scripts/phase1_generate_parallel.sh GSM8K    Qwen
+sbatch --array=0-7 scripts/phase1_generate_parallel.sh MMLU_Pro Qwen
 ```
 
-The output CSV is saved to `results/<TASK>/self_con_seed<S>_budget<B>_acc<ACC>_models[<MODEL>]_with_logprobs.csv`.
-
-### Step 2 — SC baseline
+After all array jobs finish, merge the chunks:
 
 ```bash
-python src/sc_baseline.py results/MATH500/self_con_seed42_...csv
-# For MC tasks: add --is_mc
+python src/merge_chunks.py --task AIME24  --agent QwenR1 --n_chunks 4
+python src/merge_chunks.py --task MATH500 --agent Qwen   --n_chunks 8
 ```
 
-### Step 3 — ESC baseline
+### Phase 2 — Evaluate all methods (CPU)
+
+Subsamples 10 random seeds of B=16 responses from the 100-response pool and evaluates SC, ESC, ASC, DSC, and all CGES variants.
 
 ```bash
-python src/esc_baseline.py results/MATH500/self_con_seed42_...csv \
-    --window_size 4 8
+sbatch --array=0-9 scripts/phase2_evaluate.sh MATH500  Qwen
+sbatch --array=0-9 scripts/phase2_evaluate.sh GSM8K    Qwen
+sbatch --array=0-9 scripts/phase2_evaluate.sh MMLU_Pro Qwen   --is_mc
+sbatch --array=0-9 scripts/phase2_evaluate.sh AIME24   QwenR1
+sbatch --array=0-9 scripts/phase2_evaluate.sh GPQA     QwenR1 --is_mc
 ```
 
-### Step 4 — ASC baseline
+Per-seed results are written to `results/<TASK>/<AGENT>/seeds/seed*_<method>.txt`.
+
+### Aggregation
 
 ```bash
-# Beta variant
-python src/asc_baseline.py results/MATH500/self_con_seed42_...csv \
-    --method beta --conf_thresh 0.95 --llm_call_limit_list 4 8 16
-
-# Dirichlet variant
-python src/asc_baseline.py results/MATH500/self_con_seed42_...csv \
-    --method dirichlet --conf_thresh 0.95 --llm_call_limit_list 4 8 16
+python src/aggregate_results.py --task MATH500 --agent Qwen \
+    --seeds 0 1 2 3 4 5 6 7 8 9 \
+    --out_csv results/MATH500/Qwen/aggregate.csv
 ```
 
-### Step 5 — CGES (LNS)
+### PRM upper bound
 
 ```bash
-python src/cges_lns.py results/MATH500/self_con_seed42_...csv \
-    --aggregation arith \
-    --thresholds 0.7 0.8 0.9 0.95 0.99 0.999 \
-    --llm_call_limit_list 4 8 16
-```
+# Pool-level reward computation (GPU, run once)
+sbatch scripts/phase2_rm_pool.sh MATH500 Qwen
 
-### Step 6 — CGES (MARS)
-
-```bash
-python src/cges_mars.py results/MATH500/self_con_seed42_...csv \
-    --tokenizer_name <path-to-qwen-tokenizer> \
-    --thresholds 0.7 0.8 0.9 0.95 0.99 0.999 \
-    --llm_call_limit_list 4 8 16
-```
-
-### Step 7 — CGES (RM, upper bound)
-
-```bash
-# Phase 1: compute PRM rewards (GPU, run once)
-python src/cges_rm.py results/MATH500/self_con_seed42_...csv \
-    --output_file results/MATH500/prm_rewards_seed42.csv
-
-# Phase 2: evaluate thresholds from cached rewards (CPU)
-python src/cges_rm.py results/MATH500/self_con_seed42_...csv \
-    --rewards_file results/MATH500/prm_rewards_seed42.csv \
-    --thresholds 0.7 0.8 0.9 0.95 0.99 0.999 \
-    --llm_call_limit_list 4 8 16
+# Per-seed evaluation from cached rewards (CPU)
+sbatch --array=0-9 scripts/phase2_rm_seeds.sh MATH500 Qwen
 ```
 
 ---
 
-## Reproducing paper results
+## Models
 
-Paper results are averaged over three seeds (21, 42, 63).  For each seed:
+| Task | Model | Agent key |
+|---|---|---|
+| AIME24, GPQA | DeepSeek-R1-Distill-Qwen-7B | `QwenR1` |
+| MATH500, GSM8K, MMLU\_Pro | Qwen2.5-7B-Instruct | `Qwen` |
 
-1. Run Step 1 for all five benchmarks.
-2. Run Steps 2–7 on each CSV.
-3. Average accuracy and average-calls across the three seeds.
-
-Models used per task (as reported in the paper):
-
-| Task | Model |
-|---|---|
-| AIME24, GPQA | DeepSeek-R1-Distill-Qwen-7B |
-| MATH500, GSM8K, MMLU\_Pro | Qwen2.5-7B-Instruct |
-
-Threshold γ is swept; the paper reports the *Efficient* setting (lowest γ where CGES matches or exceeds SC accuracy) and the *Conservative* setting (highest γ evaluated).
+Model paths are set in `scripts/phase1_generate_parallel.sh`.
 
 ---
 
