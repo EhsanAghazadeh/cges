@@ -1,6 +1,6 @@
 # CGES — Confidence-Guided Early Stopping
 
-Code for the paper **"CGES: Confidence-Guided Early Stopping for Efficient and Accurate Self-Consistency"**.
+Code for the paper **"CGES: Confidence-Guided Early Stopping for Efficient and Accurate Self-Consistency"**. [[arXiv:2511.02603](https://arxiv.org/pdf/2511.02603)]
 
 CGES replaces fixed-budget Self-Consistency with a Bayesian posterior over candidate answers. After each LLM call it computes a normalised confidence score for every candidate and stops as soon as the leading candidate crosses a threshold γ, allocating compute adaptively per question.
 
@@ -189,9 +189,13 @@ Model paths are set in `scripts/phase1_generate_parallel.sh`.
 ## Citation
 
 ```bibtex
-@article{cges2025,
-  title   = {CGES: Confidence-Guided Early Stopping for Efficient and Accurate Self-Consistency},
-  author  = {...},
-  year    = {2025},
+@misc{aghazadeh2026cgesconfidenceguidedearlystopping,
+      title={CGES: Confidence-Guided Early Stopping for Efficient and Accurate Self-Consistency}, 
+      author={Ehsan Aghazadeh and Ahmad Ghasemi and Hedyeh Beyhaghi and Hossein Pishro-Nik},
+      year={2026},
+      eprint={2511.02603},
+      archivePrefix={arXiv},
+      primaryClass={cs.CL},
+      url={https://arxiv.org/abs/2511.02603}, 
 }
 ```
